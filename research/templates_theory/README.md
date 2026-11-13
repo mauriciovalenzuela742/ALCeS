@@ -28,7 +28,9 @@ esas clases tienen datos observados.
 
 1. **Inventario:** buscar grillas para Icn, Ibn, Ca-rich y SLSN-II con el agente 1
    (`templates_nmf/agents/template-scout.md`, `kind=model_grid`), en partes propias
-   (`catalog/parts/theory_<grupo>.csv`). Pendiente.
+   (`research/templates_theory/catalog/parts/theory_<clase>.csv`, validadas con
+   `templates_nmf/catalog/validate_catalog.py` hacia `templates_theory/catalog/sources.csv`).
+   En curso (2026-11-13).
 2. **Formato común:** cada grilla pasa a SED L_λ(t, λ) en reposo, o a curvas de luz
    sintéticas en la misma grilla ln λ × t que el NMF observacional, para comparar componentes.
 3. **NMF:** sobre los modelos, sin GP (los modelos no tienen ruido ni huecos). Pesos uniformes, o
