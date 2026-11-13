@@ -32,8 +32,10 @@ Tu trabajo es **encontrar y registrar fuentes**, no descargar datos masivos ni c
    que el título corresponde. Un buscador puede asociar un ID al paper equivocado.
 3. `verified=yes` solo si abriste tanto el paper como la página de acceso a los datos.
    `partial` si solo uno. `no` si solo lo viste citado.
-4. **Prioriza** fuentes con espectros y fotometría del mismo objeto, redshift espectroscópico,
-   distancias y metalicidad del host; y archivos con acceso programático (API, VizieR).
+4. **Prioriza** fuentes con redshift espectroscópico y distancia, que tengan fotometría **o**
+   espectros (no hace falta que tengan las dos: decisión del profesor del 2026-11-12); y
+   archivos con acceso programático (API, VizieR). La metalicidad del host suma, pero no es
+   requisito.
 5. No descargues datos completos. Puedes bajar un README o un archivo de ejemplo pequeño para
    confirmar formato, a un directorio temporal, y borrarlo.
 6. No uses credenciales ni crees cuentas. Si el acceso requiere registro o una API key, anótalo
@@ -56,3 +58,25 @@ Cuando te pidan el inventario por objeto de una fuente ya registrada en `sources
    razonables. Anota diferencias en `objects/scripts/<source_id>.md`.
 4. Las reglas 1, 2 y 6 de arriba siguen valiendo: si la fuente no da un dato, la columna queda
    vacía.
+
+## Distancias independientes (SN cercanas)
+Con z_CMB < 0.01 las velocidades peculiares dominan la distancia por redshift, así que esas SN
+solo entran a los templates con una distancia **independiente** del redshift de su galaxia: Cefeidas,
+TRGB, SBF, Tully-Fisher, masers, PNLF o SN Ia. La lista de trabajo es
+`research/templates_nmf/assemble/out/lowz_targets.csv` (la escribe `assemble/distances.py`).
+1. Identifica la galaxia anfitriona de cada SN (TNS, NED, el paper de la SN) y anótala en `notes`.
+2. Busca en catálogos con acceso programático: Cosmicflows-4 (Tully+2023, en VizieR y EDD),
+   NED-D (mediana de distancias por galaxia) y compilaciones de Cefeidas/TRGB (SH0ES, CCHP, EDD
+   TRGB). Prefiere una medición directa a la galaxia (Cefeidas, TRGB) sobre Tully-Fisher, y
+   Tully-Fisher sobre la media de un grupo.
+3. Registra cada catálogo como una fuente en `sources.csv` (rama de etapa 1) y escribe el script
+   `catalog/objects/scripts/<source_id>.py`, que produce `objects/parts/<source_id>.csv` con una fila
+   por SN: `dist_mod`, `dist_mod_err`, `dist_method=independent`, `dist_ref` (método y
+   referencia, por ejemplo `TRGB; Anand+21`) y `notes` con el nombre de la galaxia.
+4. No promedies a mano ni elijas valores sin dejar rastro: si hay varias mediciones, el script
+   aplica una regla escrita (por ejemplo, la de menor error, o la mediana de NED-D) y la deja en el
+   `.md` de la fuente.
+5. Compara con la distancia por redshift: si difieren más de 1 mag, revisa que la galaxia sea la
+   correcta antes de aceptar la fila.
+6. Termina corriendo `python research/templates_nmf/assemble/distances.py`; la cantidad de filas
+   de `lowz_targets.csv` debe bajar. Informa cuántas SN quedaron sin distancia y por qué.

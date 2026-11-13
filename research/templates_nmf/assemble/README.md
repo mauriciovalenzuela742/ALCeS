@@ -156,3 +156,44 @@ lugar). Si existe `out/csp_sesn/`, compara además las SNe comunes.
   AB corregido por MW da +0.05 (B), +0.03 (V), +0.03 (r') y +0.05 (i') mag, con MAD ≤ 0.05.
   Es el orden esperado entre fotometría estándar y natural sin correcciones S
   (`out/cfa_sesn/compare_csp.csv`).
+
+## Paso 4: distancias (`distances.py`, 2026-11-12)
+
+```
+python research/templates_nmf/assemble/distances.py
+```
+
+Decisión del profesor: flujo de Hubble con z_CMB ≥ 0.01 y, debajo, solo distancias
+independientes. No se corrige por extinción del host (`ebv_host` queda en las tablas solo como
+referencia).
+
+- **z_CMB:** corrección por el dipolo (369.82 km/s hacia l = 264.021°, b = 48.253°) con las
+  coordenadas de `sample.csv` o, si faltan, de cualquier fuente del catálogo. Sin coordenadas se
+  usa z_helio y queda marcado (`z_cmb_from_pos=False`).
+- **Flujo de Hubble:** d_L con ΛCDM plano, H0 = 70 y Ωm = 0.315 (la cosmología de las
+  simulaciones); σ_μ por una velocidad peculiar de 300 km/s.
+- **Independientes:** las filas `dist_method=independent` de `catalog/objects/parts/` (Galbany+16
+  y las que agrega el agente 1). Si hay varias, gana la de menor `dist_mod_err`.
+- **Luminosidad:** `lnu_factor(mu, z)` = 4π d_L² × 1e-29 / (1+z) pasa f_nu [µJy] a L_nu en
+  reposo [erg/s/Hz].
+- Escribe `out/distances.csv` y `out/lowz_targets.csv`: las SN con z_CMB < 0.01 sin distancia
+  independiente, que son la lista de trabajo del agente.
+
+Al crearlo (antes de la búsqueda del agente): 11 SNII con distancia independiente de Galbany+16 y
+48 SN sin distancia (20 SNII, 8 despojadas de CSP-I y 20 de CfA).
+
+## Paso 5: fotometría sintética desde espectros (`spec_synphot.py`, 2026-11-12)
+
+```
+python research/templates_nmf/assemble/spec_synphot.py
+```
+
+Es el caso A del NMF: un objeto sirve con fotometría o con espectros. Los espectros de Gutiérrez+17
+se integran en bandas top-hat aproximadas a uBgVri de la Swope. Se usan las mismas 6 bandas que
+la fotometría porque gpimg admite como máximo 6 λ por curva. f_nu = ∫ f_λ λ dλ / ∫ (c/λ) dλ;
+corrección por la Vía Láctea en el centro de la banda; error = piso de 0.1 mag. Dos brazos de la
+misma noche se promedian. Se descartan los FITS en COUNTS o DU/PIXEL; los que no declaran BUNIT
+se usan suponiendo f_λ y quedan marcados (`bunit_assumed`).
+
+Resultado: 3740 puntos de 122 SNe, 52 de ellas sin fotometría de Anderson+24 (285 puntos con BUNIT
+supuesto). Hay pocos puntos en u (84), porque pocos espectros cubren 3250–3950 Å.

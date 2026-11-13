@@ -1,0 +1,3 @@
+sn_name,alt_names,source_id,subclass,ra,dec,z,z_type,dist_mod,dist_method,dist_mod_err,dist_ref,ebv_mw,ebv_host,bands,n_phot,n_spec,phase_min,phase_max,phase_ref,oh12,oh12_type,oh12_calib,notes
+2004gk,SN 2004gk,cosmicflows3_hosts,Ic,186.387,12.2611,,,31.57,independent,0.3,media CF3 de TF optico+TF 3.6um; Cosmicflows-3 (Tully+16),,,,,,,,,,,,"host=IC 3311 (PGC 40530); nivel=3; r_Dist=H,I; mu-mu_Hubble(H0=70)=+4.19"
+2005af,SN 2005af,cosmicflows3_hosts,II,196.184,-49.5666,,,27.85,independent,0.16,media CF3 de TF optico+TRGB lit.+TRGB; Cosmicflows-3 (Tully+16),,,,,,,,,,,,"host=NGC 4945 (PGC 45279); nivel=1; r_Dist=T,L,H; mu-mu_Hubble(H0=70)=-2.46"

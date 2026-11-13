@@ -1,0 +1,9 @@
+# Entorno de research/templates_nmf (no el del simulador).
+# gpimg compila C: necesita gcc o clang (en Windows sin compilador no se instala; usar NLHPC).
+gpimg==0.2.0
+numpy>=1.23
+pandas>=2.0
+scipy>=1.9
+astropy>=5.3
+matplotlib>=3.7
+pytest>=8

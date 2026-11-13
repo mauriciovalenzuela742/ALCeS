@@ -1,0 +1,307 @@
+"""NMF de curvas de luz sobre imágenes GP (ln λ × t): grilla de configuraciones.
+
+Uso (en NLHPC, con gpimg instalado; ver ../requirements.txt):
+    python run_grid.py [--classes snii sesn] [--variants bol band perlambda] [--cases A B]
+
+Decisiones del profesor (2026-11-12) que implementa:
+- NMF sobre curvas de luz; V y los pesos de W·H en la grilla ln λ × t en reposo (`gpgrid`).
+- Luminosidad, no solo forma: L_nu con la distancia de `assemble/distances.py` (flujo de Hubble
+  para z_CMB >= 0.01, independiente debajo). Sin distancia, el objeto queda fuera.
+- Sin corrección por extinción del host.
+- Alineación por la luminosidad máxima, con tres variantes (`peak.py`): bol, band, perlambda.
+- Objetos con fotometría o espectros: caso A suma la fotometría sintética de los espectros
+  (`assemble/spec_synphot.py`); caso B usa solo fotometría.
+
+Por cada clase × variante × caso escribe `out/grid/<clase>/<variante>_<caso>/` con `nmf.npz`,
+`summary.json` y `components.png`, y por clase `objects.csv` (un renglón por objeto y caso: GP,
+máximos y en qué configuraciones entró). `compare_grid.py` arma la tabla comparativa.
+
+Elección de k y alpha: la misma regla que `explore_csp_snii_phot.py` (menor χ² medio de la
+validación cruzada; con empate dentro de la dispersión entre pliegues, el k más chico).
+"""
+import argparse
+import json
+import math
+import os
+import sys
+
+import numpy as np
+import pandas as pd
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ASSEMBLE = os.path.join(HERE, "..", "assemble")
+sys.path.insert(0, HERE)
+sys.path.insert(0, ASSEMBLE)
+import gpgrid  # noqa: E402
+import peak as peakmod  # noqa: E402
+import wnmf  # noqa: E402
+from distances import lnu_factor  # noqa: E402
+
+OUT = os.path.join(ASSEMBLE, "out")
+L_UNIT = 1e27            # L_nu en unidades de 1e27 erg/s/Hz
+ERR_FLOOR_MAG = 0.03     # piso de calibración fotométrica, en cuadratura
+MAX_OPT_WAVE = 10000.0   # solo bandas ópticas (Å, observador): el NIR queda fuera
+MIN_POINTS = 10          # puntos por objeto para ajustar el GP
+MIN_CELLS = 30           # píxeles con peso por objeto
+MIN_OBJ = 8              # objetos con peso por píxel
+SESN_TYPES = ["IIb", "Ib", "Ic", "Ic-BL"]
+
+
+# ------------------------------------------------------------------------------------ datos
+def _phot(path, survey, sample_name, extra=None):
+    d = pd.read_csv(path, dtype={"sn": str})
+    if "in_sample" in d:
+        d = d[d["in_sample"]]
+    d = d[d["fnu_ujy"].notna() & d["fnu_err_ujy"].notna() & (d["lambda_eff"] < MAX_OPT_WAVE)]
+    floor = d["fnu_ujy"].abs() * ERR_FLOOR_MAG * math.log(10) / 2.5
+    d = d.assign(err=np.hypot(d["fnu_err_ujy"], floor), origin="phot", survey=survey,
+                 sample=sample_name)
+    if extra is not None:
+        d = d.assign(**extra)
+    cols = ["sn", "mjd", "band", "lambda_eff", "fnu_ujy", "err", "origin", "survey", "sample"]
+    return d[cols + [c for c in ("type",) if c in d]]
+
+
+def load_class(cls, case, exclude=()):
+    """Tabla larga de puntos (fotometría y, en el caso A, sintética) de una clase."""
+    if cls == "snii":
+        ph = _phot(os.path.join(OUT, "csp_snii", "photometry.csv"), "CSP", "csp_snii",
+                   {"type": "II"})
+        if case == "A":
+            sp = pd.read_csv(os.path.join(OUT, "csp_snii", "synphot.csv"), dtype={"sn": str})
+            sp = sp.assign(err=sp["fnu_err_ujy"], survey="CSP", sample="csp_snii", type="II")
+            ph = pd.concat([ph, sp[ph.columns]], ignore_index=True)
+    elif cls == "sesn":
+        if case == "A":
+            raise NotImplementedError(
+                "caso A de despojadas: falta armar los espectros de CfA (Modjaz+14)")
+        csp = _phot(os.path.join(OUT, "csp_sesn", "photometry.csv"), "CSP", "csp_sesn")
+        cfa = _phot(os.path.join(OUT, "cfa_sesn", "photometry.csv"), "CfA", "cfa_sesn")
+        cfa = cfa[~cfa["sn"].isin(csp["sn"])]  # en las SN comunes se usa CSP-I
+        ph = pd.concat([csp, cfa], ignore_index=True)
+        ph = ph[ph["type"].isin(SESN_TYPES)]
+    else:
+        raise ValueError(cls)
+    return ph[~ph["sn"].isin(exclude)]
+
+
+def load_distances():
+    d = pd.read_csv(os.path.join(OUT, "distances.csv"), dtype={"sn": str})
+    return {(r["sample"], r["sn"]): r for _, r in d.iterrows()}
+
+
+# ------------------------------------------------------------------------------------ objetos
+def process_objects(ph, dist, grid, args):
+    """Ajusta el GP de cada objeto y busca sus máximos. Devuelve (objetos, tabla)."""
+    t_grid, wave = grid
+    objs, rows = [], []
+    for sn, g in ph.groupby("sn", sort=True):
+        sample = g["sample"].iloc[0]
+        row = {"sn": sn, "sample": sample, "survey": g["survey"].iloc[0],
+               "type": g["type"].iloc[0] if "type" in g else "",
+               "n_points": len(g), "n_spec_points": int((g["origin"] == "spec").sum()),
+               "bands": ";".join(sorted(g["band"].unique())), "status": ""}
+        dr = dist.get((sample, sn))
+        if dr is None or dr["dist_status"] != "ok":
+            row["status"] = "sin_distancia"
+            rows.append(row)
+            continue
+        if len(g) < MIN_POINTS:
+            row["status"] = "pocos_puntos"
+            rows.append(row)
+            continue
+        z, mu = float(dr["z_helio"]), float(dr["mu"])
+        obj = gpgrid.fit_object(sn, g["mjd"], g["band"], g["lambda_eff"], g["fnu_ujy"], g["err"], z)
+        lt, ll = obj.length_time, obj.length_wave
+        row.update(z=z, mu=mu, dist_method=dr["dist_method"], t0_mjd=obj.t0, l_time=lt, l_wave=ll,
+                   jitter=obj.jitter, nll=obj.nll, converged=obj.converged,
+                   dropped_bands=";".join(obj.dropped_bands))
+        # Imagen fina solo dentro del rango con datos, para buscar el máximo sin extrapolar.
+        tf = np.arange(obj.t.min(), obj.t.max() + 1e-9, args.dt_peak)
+        if tf.size < 3:
+            row["status"] = "rango_corto"
+            rows.append(row)
+            continue
+        mean, var = gpgrid.predict_image(obj, tf, wave)
+        pk = peakmod.find_peaks(tf, wave, mean, var, obj.t, obj.lnw, window=lt, llam=ll)
+        for v in ("bol", "band"):
+            row[f"t_peak_{v}"], row[f"t_peak_err_{v}"], row[f"why_{v}"] = pk[v]
+        tps, _, why = pk["perlambda"]
+        row["perlambda_rows_ok"] = int(sum(w == "" for w in why))
+        obj.factor = float(lnu_factor(mu, z)) / L_UNIT
+        obj.peaks = pk
+        objs.append(obj)
+        rows.append(row)
+    return objs, pd.DataFrame(rows)
+
+
+def aligned(obj, variant, grid, args):
+    """(media, peso) de la imagen alineada en L_nu [1e27 erg/s/Hz], o None si no hay máximo."""
+    t_grid, wave = grid
+    lnw = np.log(wave)
+    lt, ll = obj.length_time, obj.length_wave
+    if variant == "perlambda":
+        tps, _, why = obj.peaks["perlambda"]
+        rows_ok = np.array([w == "" for w in why])
+        if rows_ok.sum() < 2:
+            return None
+        shift = np.where(rows_ok, tps, 0.0)
+    else:
+        tp, _, why = obj.peaks[variant]
+        if why:
+            return None
+        rows_ok, shift = np.ones(wave.size, bool), float(tp)
+    mean, var = gpgrid.predict_image(obj, t_grid, wave, shift)
+    mask = gpgrid.support_mask(obj.t, obj.lnw, t_grid, lnw, lt, ll, args.radius, shift)
+    mask &= rows_ok[:, None]
+    ncorr = gpgrid.correlation_factor(lt, ll, args.dt, float(np.mean(np.diff(lnw))))
+    f = obj.factor
+    w = gpgrid.pixel_weights(var * f ** 2, mask, ncorr)
+    m = mean * f
+    if args.normalize == "peak":
+        s = np.nanmax(np.where(mask, m, np.nan))
+        if not np.isfinite(s) or s <= 0:
+            return None
+        m, w = m / s, w * s ** 2
+    return m, w
+
+
+# ------------------------------------------------------------------------------------ NMF
+def choose(cv):
+    best_a, best = min(cv, key=lambda ak: cv[ak][0])
+    for k in range(1, best):
+        if cv[(best_a, k)][0] - cv[(best_a, best)][0] <= cv[(best_a, best)][1]:
+            return best_a, k
+    return best_a, best
+
+
+def run_config(objs, variant, grid, args, out):
+    t_grid, wave = grid
+    imgs, sns, drop = [], [], {}
+    for o in objs:
+        r = aligned(o, variant, grid, args)
+        if r is None:
+            drop["sin_maximo"] = drop.get("sin_maximo", 0) + 1
+            continue
+        m, w = r
+        if (w > 0).sum() < MIN_CELLS:
+            drop["pocos_pixeles"] = drop.get("pocos_pixeles", 0) + 1
+            continue
+        imgs.append((m.ravel(), w.ravel()))
+        sns.append(o.sn)
+    if len(sns) < 5:
+        return {"variant": variant, "n_obj": len(sns), "dropped": drop,
+                "error": "menos de 5 objetos"}
+    V = np.array([m for m, _ in imgs])
+    Wt = np.array([w for _, w in imgs])
+    V = np.where(Wt > 0, V, 0.0)
+    good = (Wt > 0).sum(0) >= MIN_OBJ
+    V, Wt = V[:, good], Wt[:, good]
+    cover = float((Wt > 0).mean())
+    print(f"  {variant}: {V.shape[0]} objetos x {V.shape[1]} píxeles; cobertura {cover:.0%}",
+          flush=True)
+
+    wmed = float(np.median(Wt[Wt > 0]))
+    cv = {}
+    for a in args.alphas:
+        for k in range(1, args.kmax + 1):
+            mean, folds, med = wnmf.cv_score(V, Wt, k, frac=0.1, n_folds=args.folds, n_iter=300,
+                                             alpha=a * wmed)
+            cv[(a, k)] = (mean, float(np.std(folds)), med)
+            print(f"    a={a:g} k={k}: χ² por celda oculta {mean:.2f} ± {np.std(folds):.2f} "
+                  f"(mediana {med:.2f})", flush=True)
+    best_a, best = choose(cv)
+    W, H, hist = wnmf.fit(V, Wt, best, n_iter=1000, tol=1e-8, alpha=best_a * wmed)
+    dof = max((Wt > 0).sum() - best * (V.shape[0] + V.shape[1]), 1)
+    chi2_red = float(wnmf.chi2(V, Wt, W, H) / dof)
+
+    os.makedirs(out, exist_ok=True)
+    np.savez_compressed(os.path.join(out, "nmf.npz"), V=V, weights=Wt, W=W, H=H,
+                        sns=np.array(sns), good=good, t_grid=t_grid, wave=wave)
+    summary = {"variant": variant, "n_obj": len(sns), "n_pix": int(V.shape[1]),
+               "coverage": cover, "dropped": drop, "a": best_a, "k": best,
+               "chi2_red": chi2_red, "normalize": args.normalize,
+               "cv": [{"a": a, "k": k, "mean": v[0], "std": v[1], "median": v[2]}
+                      for (a, k), v in cv.items()]}
+    with open(os.path.join(out, "summary.json"), "w", encoding="utf-8") as f:
+        json.dump(summary, f, indent=1)
+    plot(H, good, grid, out, variant)
+    return summary
+
+
+def plot(H, good, grid, out, variant):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    t_grid, wave = grid
+    k = H.shape[0]
+    fig, axes = plt.subplots(1, k, figsize=(3.6 * k, 3.2), squeeze=False)
+    for c in range(k):
+        img = np.full(good.size, np.nan)
+        img[good] = H[c]
+        ax = axes[0, c]
+        ax.imshow(img.reshape(wave.size, t_grid.size), origin="lower", aspect="auto",
+                  extent=[t_grid[0], t_grid[-1], 0, wave.size], cmap="viridis")
+        ticks = np.linspace(0, wave.size - 1, 4).astype(int)
+        ax.set_yticks(ticks + 0.5, [f"{wave[i]:.0f}" for i in ticks])
+        ax.set_title(f"componente {c + 1}")
+        ax.set_xlabel("días desde el máximo (" + variant + ")")
+    axes[0, 0].set_ylabel("λ en reposo [Å]")
+    fig.tight_layout()
+    fig.savefig(os.path.join(out, "components.png"), dpi=120)
+    plt.close(fig)
+
+
+# ------------------------------------------------------------------------------------ main
+def main(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--classes", nargs="+", default=["snii", "sesn"])
+    ap.add_argument("--variants", nargs="+", default=list(peakmod.VARIANTS))
+    ap.add_argument("--cases", nargs="+", default=["B", "A"])
+    ap.add_argument("--exclude", nargs="*", default=["2005bf"],
+                    help="SN fuera del NMF (2005bf: Ib de doble máximo, ver README)")
+    ap.add_argument("--t-min", type=float, default=-30.0)
+    ap.add_argument("--t-max", type=float, default=150.0)
+    ap.add_argument("--dt", type=float, default=3.0)
+    ap.add_argument("--dt-peak", type=float, default=0.5)
+    ap.add_argument("--wave-min", type=float, default=3300.0)
+    ap.add_argument("--wave-max", type=float, default=8800.0)
+    ap.add_argument("--n-wave", type=int, default=20)
+    ap.add_argument("--radius", type=float, default=1.0)
+    ap.add_argument("--normalize", choices=["none", "peak"], default="none")
+    ap.add_argument("--kmax", type=int, default=6)
+    ap.add_argument("--folds", type=int, default=5)
+    ap.add_argument("--alphas", type=float, nargs="+", default=[0.01, 0.1])
+    ap.add_argument("--out", default=os.path.join(HERE, "out", "grid"))
+    args = ap.parse_args(argv)
+
+    grid = (np.arange(args.t_min, args.t_max + 1e-9, args.dt),
+            np.geomspace(args.wave_min, args.wave_max, args.n_wave))
+    dist = load_distances()
+    for cls in args.classes:
+        tables = []
+        for case in args.cases:
+            try:
+                ph = load_class(cls, case, args.exclude)
+            except NotImplementedError as e:
+                print(f"{cls} caso {case}: omitido ({e})")
+                continue
+            print(f"{cls} caso {case}: {ph['sn'].nunique()} objetos, {len(ph)} puntos", flush=True)
+            objs, table = process_objects(ph, dist, grid, args)
+            table["case"] = case
+            for variant in args.variants:
+                out = os.path.join(args.out, cls, f"{variant}_{case}")
+                s = run_config(objs, variant, grid, args, out)
+                ok = set(np.load(os.path.join(out, "nmf.npz"))["sns"]) if "k" in s else set()
+                table[f"in_{variant}"] = table["sn"].isin(ok)
+            tables.append(table)
+        if tables:
+            os.makedirs(os.path.join(args.out, cls), exist_ok=True)
+            pd.concat(tables, ignore_index=True).to_csv(
+                os.path.join(args.out, cls, "objects.csv"), index=False, float_format="%.6g")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -9,7 +9,14 @@ subclase cuántos objetos cumplen cada nivel:
 
 - `foto`:      redshift espectroscópico, >= MIN_BANDS bandas y >= MIN_PHOT puntos.
 - `espectro`:  `foto` y >= MIN_SPEC espectros.
-- `completo`:  `espectro`, metalicidad y distancia usable (independiente o z >= Z_HF).
+- `espectro_solo`: redshift espectroscópico y >= MIN_SPEC espectros, sin fotometría suficiente.
+- `modelo`:    (`foto` o `espectro_solo`) y distancia usable (independiente o z >= Z_HF). Es el
+               nivel que decide qué entra a los templates: desde 2026-11-12 basta fotometría O
+               espectros, y la metalicidad ya no es requisito.
+- `completo`:  `espectro`, metalicidad y distancia usable. Queda solo como dato informativo.
+
+`n_spec` es el número de espectros que declara cada fuente, no de noches distintas: en fuentes
+con un archivo por brazo, una noche puede contar dos veces.
 
 Las sumas de espectros y puntos entre fuentes pueden contar dos veces los mismos datos si dos
 fuentes publican lo mismo; por eso los umbrales son conservadores y el informe lo advierte.
@@ -32,7 +39,8 @@ MATCH_ARCSEC = 3.0
 
 REQUIRED = ["sn_name", "source_id", "subclass"]
 OPTIONAL = [
-    "alt_names", "ra", "dec", "z", "z_type", "dist_mod", "dist_method", "ebv_mw", "ebv_host",
+    "alt_names", "ra", "dec", "z", "z_type", "dist_mod", "dist_mod_err", "dist_method", "dist_ref",
+    "ebv_mw", "ebv_host",
     "bands", "n_phot", "n_spec", "phase_min", "phase_max", "phase_ref", "oh12", "oh12_type",
     "oh12_calib",
 ]
@@ -171,7 +179,9 @@ def merge(df):
     m = pd.DataFrame(rows)
     m["foto"] = m["spec_z"] & (m["n_bands"] >= MIN_BANDS) & (m["n_phot"] >= MIN_PHOT)
     m["espectro"] = m["foto"] & (m["n_spec"] >= MIN_SPEC)
+    m["espectro_solo"] = m["spec_z"] & ~m["foto"] & (m["n_spec"] >= MIN_SPEC)
     m["dist_ok"] = m["indep_dist"] | (m["spec_z"] & (m["z"] >= Z_HF))
+    m["modelo"] = (m["foto"] | m["espectro_solo"]) & m["dist_ok"]
     m["completo"] = m["espectro"] & m["has_oh12"] & m["dist_ok"]
     return m
 
@@ -182,6 +192,8 @@ def report(m, df):
         spec_z=("spec_z", "sum"),
         foto=("foto", "sum"),
         espectro=("espectro", "sum"),
+        espectro_solo=("espectro_solo", "sum"),
+        modelo=("modelo", "sum"),
         metalicidad=("has_oh12", "sum"),
         completo=("completo", "sum"),
         conflictos=("type_conflict", lambda s: (s != "").sum()),
@@ -195,18 +207,23 @@ def report(m, df):
         f"objetos únicos tras cruzar nombres y posiciones (≤{MATCH_ARCSEC:g}\"): {len(m)}.",
         f"- `foto`: z espectroscópico, ≥{MIN_BANDS} bandas y ≥{MIN_PHOT} puntos.",
         f"- `espectro`: `foto` y ≥{MIN_SPEC} espectros.",
-        f"- `completo`: `espectro`, metalicidad y distancia usable "
-        f"(independiente o z ≥ {Z_HF}).",
+        f"- `espectro_solo`: z espectroscópico y ≥{MIN_SPEC} espectros, sin fotometría suficiente.",
+        f"- **`modelo`**: (`foto` o `espectro_solo`) y distancia usable (independiente o "
+        f"z ≥ {Z_HF}). Es el nivel que decide qué entra a los templates: basta fotometría o "
+        "espectros, y la metalicidad no es requisito.",
+        "- `completo`: `espectro`, metalicidad y distancia usable. Solo informativo.",
         "- Los conteos de puntos y espectros suman entre fuentes: si dos fuentes publican los "
-        "mismos datos, se cuentan dos veces.",
+        "mismos datos, se cuentan dos veces. `n_spec` cuenta espectros, no noches distintas.",
         "",
-        "| Subclase | Objetos | z espec. | foto | espectro | Metalicidad | completo | Conflictos de tipo |",
-        "|---|---|---|---|---|---|---|---|",
+        "| Subclase | Objetos | z espec. | foto | espectro | espectro solo | **modelo** "
+        "| Metalicidad | completo | Conflictos de tipo |",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for sub, r in t.iterrows():
         lines.append(
             f"| {sub} | {r.objetos} | {r.spec_z} | {r.foto} | {r.espectro} | "
-            f"{r.metalicidad} | {r.completo} | {r.conflictos} |"
+            f"{r.espectro_solo} | **{r.modelo}** | {r.metalicidad} | {r.completo} | "
+            f"{r.conflictos} |"
         )
     lines += ["", "## Fuentes incluidas", ""]
     for sid, n in df["source_id"].value_counts().items():

@@ -7,7 +7,45 @@ nuevos en `pipeline/models.yaml` y no modifican los existentes ni el simulador.
 - **Alcance actual:** solo supernovas.
 - **Cómputo:** Leftraru vía SLURM; Kimal (cluster de ALeRCE en el NLHPC) cuando haya acceso.
 
-## Agente 1: búsqueda de fuentes (en curso)
+## Decisiones del profesor (2026-11-12)
+1. **NMF sobre curvas de luz**, no espectral.
+2. La matriz V y los pesos de W·H van sobre una grilla **ln λ × t** en reposo. Se construye con un
+   GP 2D por objeto: [gpimg](https://pypi.org/project/gpimg/) 0.2.0 (`nmf/gpgrid.py`).
+3. **Distancia:** flujo de Hubble con z_CMB ≥ 0.01; debajo, solo distancias independientes
+   (`assemble/distances.py`; las busca el agente 1).
+4. **Sin corrección por extinción del host.**
+5. **Alineación por la luminosidad máxima**, no por el fin del plateau. Se prueban tres
+   definiciones: pseudo-bolométrica, banda en reposo de 5500 Å y por λ (`nmf/peak.py`).
+6. Un objeto sirve para modelos con **fotometría o espectros**: nivel `modelo` de la viabilidad.
+   Se prueban dos casos: A (espectros como fotometría sintética, `assemble/spec_synphot.py`) y
+   B (solo fotometría).
+
+La exploración anterior (NMF por banda × bin de fase, solo forma, alineación por el fin del
+plateau: `nmf/explore_*`, `assemble/fit_plateau_end.py`) queda como registro y queda superada
+por estas decisiones.
+
+## Entorno
+`requirements.txt`. gpimg compila C (gcc o clang), así que en Windows sin compilador no se instala:
+se usa NLHPC. Ahí el venv propio (`venv/`, ignorado por git) instala solo gpimg y pytest y lee
+numpy, pandas, scipy, astropy y matplotlib del venv del simulador con un `.pth`, sin modificarlo,
+para no gastar cuota en el home:
+```
+cd ~/AUTOSIM/research/templates_nmf
+module load python/3.12.3-legacy-skylake
+python -m venv venv
+echo ~/AUTOSIM/exploration/lightcurvelynx/venv/lib/python3.12/site-packages \
+    > venv/lib/python3.12/site-packages/zz_alces_sim_venv.pth
+venv/bin/pip install --no-cache-dir gpimg==0.2.0 "pytest>=8"   # ~20 min en el login node
+```
+El módulo `python/3.12.3-legacy-skylake` se compiló con los compiladores de Intel, así que pip
+compila gpimg con `icc` y las flags de ese Python (`-no-prec-div`, `-axCORE-AVX512`). `CC=gcc` no
+sirve: gcc recibe igual esas flags de Intel y falla. La versión compilada con icc (2026-11-12) pasa
+31 de 32 tests del propio gpimg. El que falla compara dos cálculos de la misma varianza con
+`rtol=1e-13` y difiere en 2e-13 relativo, el efecto esperable de `-no-prec-div`. Es despreciable
+para el NMF, que además no usa covarianzas entre pares.
+Los tests que ajustan un GP se saltan si gpimg no está; en el CI (ubuntu) sí se instala.
+
+## Agente 1: búsqueda de fuentes
 - Definición: `agents/template-scout.md` (agente de IA). Como `.claude/` está en `.gitignore`, la
   copia versionada es esta; para usarlo como subagente de Claude Code, copiarla a `.claude/agents/`.
 - Esquema de salida: `catalog/SCHEMA.md`. Validador: `catalog/validate_catalog.py`.
@@ -17,35 +55,37 @@ nuevos en `pipeline/models.yaml` y no modifican los existentes ni el simulador.
   python catalog/validate_catalog.py catalog/parts/*.csv --out catalog/sources.csv
   ```
 - Las filas con `verified` distinto de `yes` necesitan revisión humana antes de usarse.
+- **Distancias independientes:** para las SN con z_CMB < 0.01 de `assemble/out/lowz_targets.csv`
+  (sección "Distancias independientes" de la definición del agente). Cada catálogo es una fuente
+  con su script en `catalog/objects/scripts/`, y sus filas llevan `dist_method=independent`,
+  `dist_mod_err` y `dist_ref`.
 
 ### Etapa 2: inventario por objeto e informe de viabilidad
 - Esquema: `catalog/OBJECTS_SCHEMA.md`. Cada fuente tiene un script
   `catalog/objects/scripts/<source_id>.py` que descarga sus tablas públicas a
   `catalog/objects/raw/` (ignorado por git) y escribe `catalog/objects/parts/<source_id>.csv`.
-- `catalog/viability.py` une las fuentes por nombre y posición y escribe
-  `catalog/viability.md`: por subclase, cuántos objetos cumplen los niveles `foto`
-  (z espectroscópico, ≥3 bandas, ≥15 puntos), `espectro` (además ≥3 espectros) y `completo`
-  (además metalicidad y distancia usable). Ese informe decide con qué clases parte el NMF.
+- `catalog/viability.py` une las fuentes por nombre y posición y escribe `catalog/viability.md`.
+  El nivel que decide qué entra a los templates es **`modelo`**: (`foto` o `espectro_solo`) y
+  distancia usable. `foto` pide z espectroscópico, ≥3 bandas y ≥15 puntos; `espectro_solo`, z
+  espectroscópico y ≥3 espectros. `completo` (con metalicidad) queda solo como dato.
 
-## Agente 2: armado de datos (en curso)
-- `assemble/`: librería determinista. Paso 1 hecho para SNII de CSP-I (`build_csp_snii.py`):
-  fotometría en AB corregida por la Vía Láctea, fase en reposo desde la explosión, índice de
-  espectros y metalicidad local. Ver `assemble/README.md`.
-- Paso 3: SN despojadas de CSP-I (`build_csp_sesn.py`, 34 SNe, solo fotometría, fase desde
-  T(B)max, E(B−V)_MW de IRSA) y de CfA (`build_cfa_sesn.py`, 64 SNe de Bianco+14 en AB;
-  T(B)max de la fuente LaTeX en 38). En las SNe comunes CfA y CSP-I difieren en 0.03–0.05 mag.
-- Falta, según lo que responda el profesor: distancia, extinción del host, mangling y rejilla.
+## Agente 2: armado de datos
+- `assemble/`: librería determinista. Ver `assemble/README.md`.
+  - SNII de CSP-I (`build_csp_snii.py`): fotometría en AB corregida por la Vía Láctea, índice de
+    espectros y metalicidad local.
+  - SN despojadas de CSP-I (`build_csp_sesn.py`, 34) y de CfA (`build_cfa_sesn.py`, 64).
+  - `distances.py`: z_CMB, módulo de distancia (flujo de Hubble o independiente) y el factor a
+    L_nu. Escribe `out/distances.csv` y `out/lowz_targets.csv`.
+  - `spec_synphot.py`: fotometría sintética uBgVri desde los espectros de Gutiérrez+17 (caso A).
 
-## NMF (en curso)
-- `nmf/wnmf.py`: NMF con pesos 1/σ², datos faltantes y ridge opcional, con tests.
-- Exploración fotométrica de SNII de CSP-I (solo forma): k = 5 por validación cruzada; varias
-  componentes codifican la duración del plateau. Ver `nmf/README.md`.
-- Alineando por el fin del plateau (OPTd de Anderson+14, 37 SNe) el error de validación baja a
-  la mitad para cada k y bastan 3–4 componentes.
-- `assemble/fit_plateau_end.py` mide el fin del plateau en V (Olivares+10) en 23 SNe; coincide
-  con OPTd con un corrimiento casi constante de unos 12 días, pero solo agrega 2 SNe sin OPTd.
-- Despojadas de CSP-I: sin SN 2005bf (doble máximo), la CV elige k = 3; las componentes
-  codifican color y ancho de la curva, pero no separan IIb, Ib e Ic.
+## NMF
+- `nmf/wnmf.py`: NMF con pesos, datos faltantes y ridge opcional.
+- `nmf/gpgrid.py`: GP por objeto con gpimg, imagen en ln λ × t y pesos 1/var con máscara de
+  soporte. `nmf/peak.py`: las tres alineaciones por el máximo.
+- `nmf/run_grid.py`: grilla clase × alineación × caso (`slurm/run_grid.sbatch`);
+  `nmf/compare_grid.py` arma `out/grid/<clase>/grid.md`. Ver `nmf/README.md`.
 
 ## Pendiente
-- NMF, exportación a SNANA y validación.
+- Resultados de la grilla en NLHPC y elección de la configuración.
+- Caso A de despojadas: armar los espectros de CfA (Modjaz+14).
+- Exportación a SNANA (SIMSED) y validación con el simulador.

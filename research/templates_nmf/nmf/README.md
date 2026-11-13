@@ -1,5 +1,9 @@
 # NMF con pesos y datos faltantes
 
+> **Desde 2026-11-12 el NMF se hace sobre imágenes GP en ln λ × t** (sección "NMF sobre
+> imágenes GP" al final), con luminosidad y alineación por el máximo. Las exploraciones de más
+> abajo (banda × bin de fase, solo forma, alineación por el fin del plateau) quedan como registro.
+
 - `wnmf.py`: V ≈ W H con W, H ≥ 0, minimizando Σ w (V − WH)² con w = 1/σ² y w = 0 en celdas sin
   dato (objetivo de Blanton & Roweis 2007 y Zhu 2016). Se resuelve con mínimos cuadrados
   alternados y NNLS exacto: el objetivo nunca sube y V puede tener valores negativos (flujo con
@@ -156,3 +160,44 @@ cobertura. La CV elige **k = 4** (a = 0.1; χ² reducido 9.9):
 - **Los subtipos siguen sin separarse** (Kruskal-Wallis p = 0.07 a 0.95). La única
   diferencia marginal es que las Ic-BL usan menos la componente roja (0.10 contra 0.26), con
   solo 5 Ic-BL.
+
+## NMF sobre imágenes GP en ln λ × t (decisiones del 2026-11-12)
+
+```
+# en NLHPC, con el venv de ../requirements.txt
+sbatch slurm/run_grid.sbatch                       # desde research/templates_nmf
+python nmf/run_grid.py --classes snii --cases B    # una parte de la grilla
+python nmf/compare_grid.py                         # out/grid/<clase>/grid.md
+```
+
+**Matriz.** Cada objeto se ajusta con un GP 2D de gpimg (Matérn-3/2 en t × exponencial
+cuadrática en ln λ) sobre f_nu observado, con t y λ en reposo (`gpgrid.fit_object`). La imagen
+del posterior en la grilla común (por defecto t de −30 a +150 d cada 3 d, 20 λ geométricas entre
+3300 y 8800 Å) se pasa a L_nu [1e27 erg/s/Hz] con la distancia de `assemble/distances.py`. Esa
+imagen aplanada es una fila de V. Por defecto no se normaliza: el NMF ve luminosidad, forma y
+color. `--normalize peak` reproduce la comparación de solo forma.
+
+**Pesos.** w = 1/var del posterior, dividido por los píxeles por longitud de escala
+(`correlation_factor`, porque los píxeles vecinos están correlacionados), y w = 0 a más de una
+longitud de escala, combinando t y ln λ, de todo dato (`support_mask`): ahí el GP vuelve a su
+media previa y no hay información. Los píxeles con menos de 8 objetos se descartan.
+
+**Límite de gpimg.** Como máximo 6 λ por objeto. CSP-I (uBgVri) usa justo 6; en CfA (UBVRI más
+u'r'i') quedan las 6 bandas con más puntos (`select_bands`). El NIR queda fuera.
+
+**Alineación** (`peak.py`). El máximo se busca en una imagen fina (0.5 d), solo dentro del rango
+con datos:
+- `bol`: máximo de ∫ L_nu dnu sobre las λ cubiertas;
+- `band`: máximo en 5500 Å en reposo;
+- `perlambda`: cada fila de λ se centra en su propio máximo.
+
+El máximo no vale si está en el borde o si no hay datos antes y después dentro de una longitud de
+escala temporal. Así quedan fuera, por ejemplo, las SNII sin la subida observada. Cuántos objetos
+pierde cada variante queda en `summary.json`.
+
+**Casos.** A: fotometría más fotometría sintética de los espectros
+(`assemble/spec_synphot.py`), lo que suma las SNII que solo tienen espectros. B: solo fotometría.
+El caso A de despojadas requiere armar antes los espectros de CfA (Modjaz+14).
+
+**Elección de k y alpha:** la misma regla de antes (menor χ² medio de la CV; con empate dentro de
+la dispersión entre pliegues, el k más chico), con alpha en 0.01 y 0.1 × mediana(w).

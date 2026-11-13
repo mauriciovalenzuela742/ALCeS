@@ -19,6 +19,8 @@ filas a mano. Las tablas descargadas van a `objects/raw/` (ignorado por git).
 | `z_type` | no | `spec`, `host_spec`, `photo`, `unknown` | Origen del redshift |
 | `dist_mod` | no | mag | Módulo de distancia si la fuente da uno |
 | `dist_method` | no | `hubble_flow`, `independent`, `unknown` | Cómo se obtuvo |
+| `dist_mod_err` | no | mag | Error de `dist_mod` |
+| `dist_ref` | no | texto | Método y referencia de una distancia independiente (`TRGB; Anand+21`) |
 | `ebv_mw` | no | mag | E(B−V) de la Vía Láctea |
 | `ebv_host` | no | mag | E(B−V) del host, si la fuente lo estima |
 | `bands` | no | lista `;` | Filtros con fotometría de esta SN en esta fuente |

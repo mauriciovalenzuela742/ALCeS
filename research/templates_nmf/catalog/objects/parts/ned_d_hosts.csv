@@ -1,0 +1,2 @@
+sn_name,alt_names,source_id,subclass,ra,dec,z,z_type,dist_mod,dist_method,dist_mod_err,dist_ref,ebv_mw,ebv_host,bands,n_phot,n_spec,phase_min,phase_max,phase_ref,oh12,oh12_type,oh12_calib,notes
+1999em,SN 1999em,ned_d_hosts,II,70.3632,-2.86273,,,30.4,independent,0.07,Cepheids (mediana de 3); NED-D,,,,,,,,,,,,host=NGC 1637 (PGC 15821); nivel=1; mu-mu_Hubble(H0=70)=+0.49; refs: 2003ApJ...594..247L 2006ApJS..165..108S 2008A&ARv..15..289T
