@@ -1,7 +1,7 @@
 """NMF de curvas de luz sobre imágenes GP (ln λ × t): grilla de configuraciones.
 
 Uso (en NLHPC, con gpimg instalado; ver ../requirements.txt):
-    python run_grid.py [--classes snii sesn] [--variants bol band perlambda] [--cases A B]
+    python run_grid.py [--classes snii sesn icbl] [--variants bol band perlambda] [--cases A B]
 
 Decisiones del profesor (2026-11-12) que implementa:
 - NMF sobre curvas de luz; V y los pesos de W·H en la grilla ln λ × t en reposo (`gpgrid`).
@@ -80,6 +80,18 @@ def load_class(cls, case, exclude=()):
         cfa = cfa[~cfa["sn"].isin(csp["sn"])]  # en las SN comunes se usa CSP-I
         ph = pd.concat([csp, cfa], ignore_index=True)
         ph = ph[ph["type"].isin(SESN_TYPES)]
+    elif cls == "icbl":
+        # Clase prioritaria (2026-11-13). ZTF BTS (g, r de las alertas, `build_ztf_icbl.py`) más
+        # las Ic-BL de CSP-I y CfA. No hay SN en común: CSP/CfA son anteriores a 2010 y ZTF, de 2018.
+        if case == "A":
+            raise NotImplementedError(
+                "caso A de Ic-BL: faltan los espectros (Modjaz+16 y WISeREP)")
+        ztf = _phot(os.path.join(OUT, "ztf_icbl", "photometry.csv"), "ZTF", "ztf_icbl")
+        csp = _phot(os.path.join(OUT, "csp_sesn", "photometry.csv"), "CSP", "csp_sesn")
+        cfa = _phot(os.path.join(OUT, "cfa_sesn", "photometry.csv"), "CfA", "cfa_sesn")
+        cfa = cfa[~cfa["sn"].isin(csp["sn"])]
+        old = pd.concat([csp, cfa], ignore_index=True)
+        ph = pd.concat([ztf, old[old["type"] == "Ic-BL"]], ignore_index=True)
     else:
         raise ValueError(cls)
     return ph[~ph["sn"].isin(exclude)]

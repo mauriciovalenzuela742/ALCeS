@@ -20,6 +20,18 @@ nuevos en `pipeline/models.yaml` y no modifican los existentes ni el simulador.
    Se prueban dos casos: A (espectros como fotometría sintética, `assemble/spec_synphot.py`) y
    B (solo fotometría).
 
+### Prioridades (2026-11-13)
+- **Datos con "o" lógico:** se usa la fotometría siempre y los espectros cuando existen (caso A como
+  objetivo); no hace falta tener los dos.
+- **Clases:** primero SNII, y como prioridad de catálogo **Ic-BL**. En ALCeS solo existe
+  `V19_SNIcBL`, que sale de 6 SN (1998bw, 2002ap, 2006aj, 2007ru, 2009bb, 2012ap), y el
+  clasificador confunde mucho esa clase. Muestra nueva: 94 Ic-BL de ZTF BTS con curvas g, r de
+  ALeRCE (`assemble/build_ztf_icbl.py`), más las Ic-BL de CSP-I y CfA.
+- **Uso final:** entrenar clasificadores y publicar los templates como modelos. Por eso se apunta a
+  la mayor precisión posible (fotometría forzada en lugar de alertas, espectros, distancias).
+- **Clases con pocos datos:** NMF sobre grillas teóricas, como **trabajo separado** (otro
+  directorio y otras salidas), para mostrarlo sin mezclarlo con los templates observacionales.
+
 La exploración anterior (NMF por banda × bin de fase, solo forma, alineación por el fin del
 plateau: `nmf/explore_*`, `assemble/fit_plateau_end.py`) queda como registro y queda superada
 por estas decisiones.
@@ -86,6 +98,9 @@ Los tests que ajustan un GP se saltan si gpimg no está; en el CI (ubuntu) sí s
   `nmf/compare_grid.py` arma `out/grid/<clase>/grid.md`. Ver `nmf/README.md`.
 
 ## Pendiente
-- Resultados de la grilla en NLHPC y elección de la configuración.
+- Primera grilla (k ≤ 6): `nmf/results/grid_2026-11-13_*.md`. k = 6 quedó en el borde: se repite
+  con k ≤ 12. Elegir la configuración.
+- Ic-BL: fotometría forzada (ZTF FPS en IRSA y ATLAS, ambos con cuenta) en vez de las detecciones
+  de alertas, y espectros (Modjaz+16 públicos; WISeREP con cuenta) para el caso A.
 - Caso A de despojadas: armar los espectros de CfA (Modjaz+14).
 - Exportación a SNANA (SIMSED) y validación con el simulador.
