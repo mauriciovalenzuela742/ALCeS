@@ -197,3 +197,28 @@ se usan suponiendo f_λ y quedan marcados (`bunit_assumed`).
 
 Resultado: 3740 puntos de 122 SNe, 52 de ellas sin fotometría de Anderson+24 (285 puntos con BUNIT
 supuesto). Hay pocos puntos en u (84), porque pocos espectros cubren 3250–3950 Å.
+
+## Paso 6: Ic-BL de ZTF (`build_ztf_icbl.py`, `forced_phot.py`, 2026-11-13)
+
+Ic-BL es la clase prioritaria. Las 96 Ic-BL de ZTF BTS del catálogo no tenían fotometría.
+
+```
+python research/templates_nmf/assemble/build_ztf_icbl.py       # alertas, API pública de ALeRCE
+python research/templates_nmf/assemble/forced_phot.py submit-ztf   # con cuenta ZTF FPS
+python research/templates_nmf/assemble/forced_phot.py fetch-atlas  # con cuenta ATLAS
+python research/templates_nmf/assemble/forced_phot.py build
+```
+
+- **Alertas (ALeRCE):** g y r, detecciones ≥5σ con `isdiffpos=1` y no `dubious`, en una ventana de
+  −30 a +200 d alrededor de la primera detección. 94 de 96 con detecciones, 65 con ≥15 puntos, 59
+  con ≥5 d de subida observada en r. Sesgo: no hay flujo antes de la detección ni en la cola débil.
+- **Fotometría forzada (para la versión publicable):** ZTF FPS (IRSA) y ATLAS (c, o). Credenciales
+  solo por variables de entorno (`ZTF_FPS_EMAIL`, `ZTF_FPS_USERPASS`, `ATLAS_USER`, `ATLAS_PASS`).
+  Proceso según la documentación de cada servicio: `procstatus` 0, línea base por campo y filtro
+  (mediana de épocas >30 d antes de la primera detección o >400 d después; mínimo 10), errores de
+  ZTF × √<χ²> si supera 1, cortes de ATLAS (`err`=0, chi/N ≤ 3) y promedio pesado por noche.
+  Los resultados de ZTF FPS llegan por correo: cada tabla va a `catalog/objects/raw/ztf_fps/<oid>.txt`.
+  `nmf/run_grid.py` usa `photometry_forced.csv` cuando existe y las alertas para el resto.
+- **Espectros (caso A):** pendientes. WISeREP pide cuenta y no encontramos su API documentada;
+  el plan es leer espectros ya descargados (a mano o con un cliente de WISeREP) con el mismo
+  integrador de `spec_synphot.py`.

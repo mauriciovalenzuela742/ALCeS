@@ -30,7 +30,8 @@ nuevos en `pipeline/models.yaml` y no modifican los existentes ni el simulador.
 - **Uso final:** entrenar clasificadores y publicar los templates como modelos. Por eso se apunta a
   la mayor precisión posible (fotometría forzada en lugar de alertas, espectros, distancias).
 - **Clases con pocos datos:** NMF sobre grillas teóricas, como **trabajo separado** (otro
-  directorio y otras salidas), para mostrarlo sin mezclarlo con los templates observacionales.
+  directorio y otras salidas), para mostrarlo sin mezclarlo con los templates observacionales:
+  `research/templates_theory/`.
 
 La exploración anterior (NMF por banda × bin de fase, solo forma, alineación por el fin del
 plateau: `nmf/explore_*`, `assemble/fit_plateau_end.py`) queda como registro y queda superada

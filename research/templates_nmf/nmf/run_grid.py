@@ -87,6 +87,12 @@ def load_class(cls, case, exclude=()):
             raise NotImplementedError(
                 "caso A de Ic-BL: faltan los espectros (Modjaz+16 y WISeREP)")
         ztf = _phot(os.path.join(OUT, "ztf_icbl", "photometry.csv"), "ZTF", "ztf_icbl")
+        forced = os.path.join(OUT, "ztf_icbl", "photometry_forced.csv")
+        if os.path.exists(forced):
+            # Fotometría forzada (ZTF FPS + ATLAS, `forced_phot.py`) donde la haya; las
+            # detecciones de alertas solo para las SN sin ella.
+            fp = _phot(forced, "ZTF+ATLAS", "ztf_icbl")
+            ztf = pd.concat([fp, ztf[~ztf["sn"].isin(fp["sn"])]], ignore_index=True)
         csp = _phot(os.path.join(OUT, "csp_sesn", "photometry.csv"), "CSP", "csp_sesn")
         cfa = _phot(os.path.join(OUT, "cfa_sesn", "photometry.csv"), "CfA", "cfa_sesn")
         cfa = cfa[~cfa["sn"].isin(csp["sn"])]
