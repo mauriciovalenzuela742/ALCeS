@@ -34,6 +34,7 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, ASSEMBLE)
 import gpgrid  # noqa: E402
 import peak as peakmod  # noqa: E402
+import photcv  # noqa: E402
 import wnmf  # noqa: E402
 from distances import lnu_factor  # noqa: E402
 
@@ -154,7 +155,9 @@ def process_objects(ph, dist, grid, args):
 
 
 def aligned(obj, variant, grid, args):
-    """(media, peso) de la imagen alineada en L_nu [1e27 erg/s/Hz], o None si no hay máximo."""
+    """(media, peso, puntos) de la imagen alineada en L_nu [1e27 erg/s/Hz], o None si no hay
+    máximo. `puntos` son los datos observados en las mismas unidades y con el tiempo alineado, para
+    la validación de `photcv`."""
     t_grid, wave = grid
     lnw = np.log(wave)
     lt, ll = obj.length_time, obj.length_wave
@@ -176,18 +179,25 @@ def aligned(obj, variant, grid, args):
     f = obj.factor
     w = gpgrid.pixel_weights(var * f ** 2, mask, ncorr)
     m = mean * f
+    s = 1.0
     if args.normalize == "peak":
         s = np.nanmax(np.where(mask, m, np.nan))
         if not np.isfinite(s) or s <= 0:
             return None
         m, w = m / s, w * s ** 2
-    return m, w
+    pts = None
+    if obj.flux is not None:
+        pts = {"t": photcv.aligned_times(obj.t, obj.lnw, shift, lnw, rows_ok), "lnw": obj.lnw,
+               "band": obj.band, "y": obj.flux * f / s, "err": obj.err * f / s}
+    return m, w, pts
 
 
 # ------------------------------------------------------------------------------------ NMF
 def choose(cv):
     best_a, best = min(cv, key=lambda ak: cv[ak][0])
     for k in range(1, best):
+        if (best_a, k) not in cv:
+            continue
         if cv[(best_a, k)][0] - cv[(best_a, best)][0] <= cv[(best_a, best)][1]:
             return best_a, k
     return best_a, best
@@ -195,18 +205,19 @@ def choose(cv):
 
 def run_config(objs, variant, grid, args, out):
     t_grid, wave = grid
-    imgs, sns, drop = [], [], {}
+    imgs, sns, pts, drop = [], [], [], {}
     for o in objs:
         r = aligned(o, variant, grid, args)
         if r is None:
             drop["sin_maximo"] = drop.get("sin_maximo", 0) + 1
             continue
-        m, w = r
+        m, w, p = r
         if (w > 0).sum() < MIN_CELLS:
             drop["pocos_pixeles"] = drop.get("pocos_pixeles", 0) + 1
             continue
         imgs.append((m.ravel(), w.ravel()))
         sns.append(o.sn)
+        pts.append(p)
     if len(sns) < 5:
         return {"variant": variant, "n_obj": len(sns), "dropped": drop,
                 "error": "menos de 5 objetos"}
@@ -220,26 +231,51 @@ def run_config(objs, variant, grid, args, out):
           flush=True)
 
     wmed = float(np.median(Wt[Wt > 0]))
+    lnw_grid = np.log(wave)
+    shape = (wave.size, t_grid.size)
     cv = {}
     for a in args.alphas:
         for k in range(1, args.kmax + 1):
-            mean, folds, med = wnmf.cv_score(V, Wt, k, frac=0.1, n_folds=args.folds, n_iter=300,
-                                             alpha=a * wmed)
-            cv[(a, k)] = (mean, float(np.std(folds)), med)
-            print(f"    a={a:g} k={k}: χ² por celda oculta {mean:.2f} ± {np.std(folds):.2f} "
-                  f"(mediana {med:.2f})", flush=True)
+            if args.cv == "phot":
+                # Doble validación contra la fotometría observada (`photcv`): objetos fuera para H,
+                # mitad de los puntos para W, la otra mitad para el χ².
+                mean, sd, _, n_eval = photcv.phot_cv(V, Wt, pts, good, shape, lnw_grid, t_grid, k,
+                                                     a * wmed, n_folds=args.folds)
+                cv[(a, k)] = (mean, sd, float(n_eval))
+                print(f"    a={a:g} k={k}: χ²/punto de prueba {mean:.2f} ± {sd:.2f} "
+                      f"({n_eval} objetos evaluados)", flush=True)
+            else:
+                mean, folds, med = wnmf.cv_score(V, Wt, k, frac=0.1, n_folds=args.folds,
+                                                 n_iter=300, alpha=a * wmed)
+                cv[(a, k)] = (mean, float(np.std(folds)), med)
+                print(f"    a={a:g} k={k}: χ² por celda oculta {mean:.2f} ± {np.std(folds):.2f} "
+                      f"(mediana {med:.2f})", flush=True)
+    cv = {key: v for key, v in cv.items() if np.isfinite(v[0])}
+    if not cv:
+        return {"variant": variant, "n_obj": len(sns), "dropped": drop,
+                "error": "validación sin objetos evaluables"}
     best_a, best = choose(cv)
     W, H, hist = wnmf.fit(V, Wt, best, n_iter=1000, tol=1e-8, alpha=best_a * wmed)
     dof = max((Wt > 0).sum() - best * (V.shape[0] + V.shape[1]), 1)
     chi2_red = float(wnmf.chi2(V, Wt, W, H) / dof)
+    # χ²/punto de prueba de cada objeto con la H final (no es fuera de muestra para H: es un
+    # diagnóstico por objeto para encontrar los mal representados).
+    Hf = photcv.full_components(H, good, *shape)
+    per_obj = [photcv.score_object(Hf, lnw_grid, t_grid, p) if p is not None else None
+               for p in pts]
+    chi_obj = np.array([s[0] / s[1] if s else np.nan for s in per_obj])
 
     os.makedirs(out, exist_ok=True)
     np.savez_compressed(os.path.join(out, "nmf.npz"), V=V, weights=Wt, W=W, H=H,
-                        sns=np.array(sns), good=good, t_grid=t_grid, wave=wave)
+                        sns=np.array(sns), good=good, t_grid=t_grid, wave=wave,
+                        chi2_obj=chi_obj)
     summary = {"variant": variant, "n_obj": len(sns), "n_pix": int(V.shape[1]),
                "coverage": cover, "dropped": drop, "a": best_a, "k": best,
-               "chi2_red": chi2_red, "normalize": args.normalize,
-               "cv": [{"a": a, "k": k, "mean": v[0], "std": v[1], "median": v[2]}
+               "chi2_red": chi2_red, "normalize": args.normalize, "cv_kind": args.cv,
+               "chi2_obj_median": float(np.nanmedian(chi_obj)) if np.isfinite(chi_obj).any()
+               else None,
+               "cv": [{"a": a, "k": k, "mean": v[0], "std": v[1],
+                       ("n_eval" if args.cv == "phot" else "median"): v[2]}
                       for (a, k), v in cv.items()]}
     with open(os.path.join(out, "summary.json"), "w", encoding="utf-8") as f:
         json.dump(summary, f, indent=1)
@@ -290,6 +326,9 @@ def main(argv=None):
     ap.add_argument("--normalize", choices=["none", "peak"], default="none")
     ap.add_argument("--kmax", type=int, default=6)
     ap.add_argument("--folds", type=int, default=5)
+    ap.add_argument("--cv", choices=["phot", "cells"], default="phot",
+                    help="phot: doble validación contra la fotometría (photcv, 2026-11-14); "
+                         "cells: celdas ocultas de la imagen GP (la de antes, χ² ≈ 0)")
     ap.add_argument("--alphas", type=float, nargs="+", default=[0.01, 0.1])
     ap.add_argument("--out", default=os.path.join(HERE, "out", "grid"))
     args = ap.parse_args(argv)

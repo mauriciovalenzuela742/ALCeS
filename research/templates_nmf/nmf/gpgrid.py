@@ -59,6 +59,8 @@ class ObjectGP:
     nll: float = np.nan
     converged: bool = False
     dropped_bands: list = field(default_factory=list)
+    flux: np.ndarray = None        # f_nu [µJy] de cada punto (para validar contra los datos)
+    err: np.ndarray = None
 
     @property
     def length_time(self):
@@ -95,7 +97,7 @@ def fit_object(sn, mjd, band, lam_obs, flux, err, z, t0=None, maxb=MAXB, jitter=
         gp.theta = th
     lnw = np.log(np.array([waves[b] for b in band]))
     return ObjectGP(sn, float(z), t0, t, band, lnw, waves, gp, th, use_j, float(nll), conv,
-                    dropped)
+                    dropped, flux, err)
 
 
 def support_mask(t_data, lnw_data, t_grid, lnw_grid, lt, llam, radius=1.0, shift=0.0):

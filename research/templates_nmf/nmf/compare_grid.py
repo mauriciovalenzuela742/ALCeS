@@ -16,6 +16,10 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
+def _fmt(x):
+    return "—" if x is None else f"{x:.2f}"
+
+
 def table(cls_dir):
     rows = []
     for f in sorted(glob.glob(os.path.join(cls_dir, "*_*", "summary.json"))):
@@ -30,10 +34,12 @@ def table(cls_dir):
             f"| {variant} | {case} | {s.get('n_obj', 0)} | {s.get('n_pix', '—')} | "
             f"{s.get('coverage', 0):.0%} | {s.get('k', '—')} | {s.get('a', '—')} | "
             f"{best.get('mean', float('nan')):.2f} ± {best.get('std', float('nan')):.2f} | "
-            f"{s.get('chi2_red', float('nan')):.2f} | {drop} |")
+            f"{s.get('chi2_red', float('nan')):.2f} | {s.get('cv_kind', 'cells')} | "
+            f"{_fmt(s.get('chi2_obj_median'))} | {drop} |")
     head = ["| alineación | caso | objetos | píxeles | cobertura | k | alpha | "
-            "χ² CV (k elegido) | χ² reducido | descartados |",
-            "|---|---|---|---|---|---|---|---|---|---|"]
+            "χ² CV (k elegido) | χ² reducido | CV | χ²/punto por objeto (mediana) | "
+            "descartados |",
+            "|---|---|---|---|---|---|---|---|---|---|---|---|"]
     return head + rows
 
 
@@ -47,8 +53,10 @@ def main(argv=None):
         cls = os.path.basename(cls_dir)
         lines = [f"# Grilla NMF ln λ × t: {cls}", "",
                  "Caso A: fotometría + fotometría sintética de espectros. Caso B: solo fotometría.",
-                 "Los χ² de la CV solo son comparables entre configuraciones con los mismos "
-                 "objetos y píxeles.", ""] + table(cls_dir)
+                 "CV `phot` (desde 2026-11-14): χ² por punto fotométrico de prueba, con objetos "
+                 "fuera para H y la mitad de los puntos para W; ≈ 1 es un buen ajuste y se compara "
+                 "entre configuraciones. CV `cells`: celdas ocultas de la imagen GP (solo "
+                 "comparable con los mismos objetos y píxeles).", ""] + table(cls_dir)
         md = "\n".join(lines) + "\n"
         with open(os.path.join(cls_dir, "grid.md"), "w", encoding="utf-8") as f:
             f.write(md)
