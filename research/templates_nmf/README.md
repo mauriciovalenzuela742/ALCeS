@@ -102,6 +102,12 @@ Los tests que ajustan un GP se saltan si gpimg no está; en el CI (ubuntu) sí s
 - Primera grilla (k ≤ 6): `nmf/results/grid_2026-11-13_*.md`. k = 6 quedó en el borde: se repite
   con k ≤ 12. Elegir la configuración.
 - Ic-BL: fotometría forzada (ZTF FPS en IRSA y ATLAS, ambos con cuenta) en vez de las detecciones
-  de alertas, y espectros (Modjaz+16 públicos; WISeREP con cuenta) para el caso A.
+  de alertas, y espectros (Modjaz+16 públicos; WISeREP con cuenta) para el caso A. La fotometría
+  de las 34 Ic-BL de (i)PTF de Taddia+19 (Bgriz) tampoco está en CDS: el paper dice que se
+  publicó en WISeREP (fuente de arXiv:1811.09544, línea 376).
+- Validación: la de celdas de la imagen GP daba χ² ≈ 0 en todo y no servía para elegir k
+  (`nmf/results/grid_2026-11-13_*.md`). Desde el 2026-11-14 la grilla usa `nmf/photcv.py`, que
+  valida contra la fotometría observada (objetos fuera para H, mitad de los puntos para W y la otra
+  mitad para el χ²).
 - Caso A de despojadas: armar los espectros de CfA (Modjaz+14).
 - Exportación a SNANA (SIMSED) y validación con el simulador.
