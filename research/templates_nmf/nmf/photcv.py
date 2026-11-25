@@ -89,26 +89,64 @@ def object_folds(n, n_folds, seed=0):
     return np.array_split(rng.permutation(n), n_folds)
 
 
+def band_groups(points, min_multi=3):
+    """Grupo de cada objeto según sus bandas fotométricas: "multi" (≥ `min_multi`) o "pocas".
+    En Ic-BL (2026-11-25) los ~90 objetos de ZTF (g, r) daban χ²/punto mediano 0.81 y los
+    multibanda de PTF y CfA ~2.3: la mediana global los escondía."""
+    return np.array(["pocas" if p is None or np.unique(p["band"]).size < min_multi else "multi"
+                     for p in points])
+
+
 def phot_cv(V, Wt, points, good, shape, lnw_grid, t_grid, k, alpha, n_folds=5, n_iter=300,
-            seed=0):
+            seed=0, stat="median", groups=None, group_out=None):
     """χ² por punto de prueba en cada pliegue de objetos. Devuelve (media, sd, por_pliegue,
-    n_obj_evaluados). `points[i]` son los puntos del objeto i (ver `score_object`)."""
+    n_obj_evaluados). `points[i]` son los puntos del objeto i (ver `score_object`).
+
+    `stat`: cómo se resume cada pliegue.
+    - "median" (por defecto): mediana sobre los objetos de prueba de su χ²/punto. Un objeto mal
+      representado (o con datos malos) no decide la elección de k; con la suma de todos los puntos,
+      un solo objeto con χ²/punto ~10⁴ dominaba la grilla de SNII (2026-11-14).
+    - "pooled": Σχ² / Σn de todos los puntos de prueba del pliegue.
+    - "group": mediana del χ²/punto dentro de cada grupo de `groups` y promedio entre grupos, para
+      que un grupo numeroso (ZTF con 2 bandas) no decida solo (2026-11-25).
+
+    `group_out`: dict opcional; si se da y hay `groups`, recibe {grupo: [mediana por pliegue]}
+    con cualquier `stat`, para reportar el χ² de cada grupo."""
     n_wave, n_t = shape
     per_fold, n_eval = [], 0
+    if stat == "group" and groups is None:
+        raise ValueError("stat='group' necesita groups")
     for test in object_folds(V.shape[0], n_folds, seed):
         train = np.setdiff1d(np.arange(V.shape[0]), test)
         _, H, _ = wnmf.fit(V[train], Wt[train], k, n_iter=n_iter, alpha=alpha, seed=seed)
         Hf = full_components(H, good, n_wave, n_t)
-        chi, npts = 0.0, 0
+        scores, gs = [], []
         for i in test:
-            s = score_object(Hf, lnw_grid, t_grid, points[i])
+            s = None if points[i] is None else score_object(Hf, lnw_grid, t_grid, points[i])
             if s is None:
                 continue
-            chi += s[0]
-            npts += s[1]
+            scores.append(s)
+            gs.append(None if groups is None else groups[i])
             n_eval += 1
-        if npts:
-            per_fold.append(chi / npts)
+        if not scores:
+            continue
+        chi, npts = np.array(scores, float).T
+        r = chi / npts
+        gmed = {}
+        if groups is not None:
+            gs = np.array(gs)
+            gmed = {g: float(np.median(r[gs == g])) for g in np.unique(gs)}
+            if group_out is not None:
+                for g, v in gmed.items():
+                    group_out.setdefault(g, []).append(v)
+        if stat == "median":
+            per_fold.append(float(np.median(r)))
+        elif stat == "pooled":
+            per_fold.append(float(chi.sum() / npts.sum()))
+        elif stat == "group":
+            per_fold.append(float(np.mean(list(gmed.values()))))
+        else:
+            raise ValueError(stat)
     per_fold = np.array(per_fold)
     if per_fold.size == 0:
         return np.nan, np.nan, per_fold, 0

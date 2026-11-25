@@ -84,9 +84,6 @@ def load_class(cls, case, exclude=()):
     elif cls == "icbl":
         # Clase prioritaria (2026-11-13). ZTF BTS (g, r de las alertas, `build_ztf_icbl.py`) más
         # las Ic-BL de CSP-I y CfA. No hay SN en común: CSP/CfA son anteriores a 2010 y ZTF, de 2018.
-        if case == "A":
-            raise NotImplementedError(
-                "caso A de Ic-BL: faltan los espectros (Modjaz+16 y WISeREP)")
         ztf = _phot(os.path.join(OUT, "ztf_icbl", "photometry.csv"), "ZTF", "ztf_icbl")
         forced = os.path.join(OUT, "ztf_icbl", "photometry_forced.csv")
         if os.path.exists(forced):
@@ -98,7 +95,23 @@ def load_class(cls, case, exclude=()):
         cfa = _phot(os.path.join(OUT, "cfa_sesn", "photometry.csv"), "CfA", "cfa_sesn")
         cfa = cfa[~cfa["sn"].isin(csp["sn"])]
         old = pd.concat([csp, cfa], ignore_index=True)
-        ph = pd.concat([ztf, old[old["type"] == "Ic-BL"]], ignore_index=True)
+        parts = [ztf, old[old["type"] == "Ic-BL"]]
+        ptf = os.path.join(OUT, "ptf_icbl", "photometry.csv")
+        if os.path.exists(ptf):
+            # (i)PTF de Taddia+19 (`build_ptf_icbl.py`): Bgriz con resta de template, 2009-2017;
+            # sin SN en común con ZTF (2018-) ni con CSP/CfA (hasta 2009).
+            parts.append(_phot(ptf, "PTF", "ptf_icbl"))
+        ph = pd.concat(parts, ignore_index=True)
+        if case == "A":
+            # Espectros de WISeREP como fotometría sintética escalada a la fotometría de su época
+            # (`assemble/build_wiserep_icbl.py`): colores en bandas nuevas (U, i, z) y relleno
+            # de huecos en t.
+            sp = pd.read_csv(os.path.join(OUT, "icbl_spec", "synphot.csv"), dtype={"sn": str})
+            key = ph.drop_duplicates("sn").set_index("sn")
+            sp = sp[sp["sn"].isin(key.index)]
+            sp = sp.assign(err=sp["fnu_err_ujy"], survey=sp["sn"].map(key["survey"]),
+                           sample=sp["sn"].map(key["sample"]), type="Ic-BL")
+            ph = pd.concat([ph, sp[ph.columns]], ignore_index=True)
     else:
         raise ValueError(cls)
     return ph[~ph["sn"].isin(exclude)]
@@ -130,7 +143,8 @@ def process_objects(ph, dist, grid, args):
             rows.append(row)
             continue
         z, mu = float(dr["z_helio"]), float(dr["mu"])
-        obj = gpgrid.fit_object(sn, g["mjd"], g["band"], g["lambda_eff"], g["fnu_ujy"], g["err"], z)
+        obj = gpgrid.fit_object(sn, g["mjd"], g["band"], g["lambda_eff"], g["fnu_ujy"], g["err"], z,
+                                origin=g["origin"])
         lt, ll = obj.length_time, obj.length_wave
         row.update(z=z, mu=mu, dist_method=dr["dist_method"], t0_mjd=obj.t0, l_time=lt, l_wave=ll,
                    jitter=obj.jitter, nll=obj.nll, converged=obj.converged,
@@ -187,12 +201,38 @@ def aligned(obj, variant, grid, args):
         m, w = m / s, w * s ** 2
     pts = None
     if obj.flux is not None:
-        pts = {"t": photcv.aligned_times(obj.t, obj.lnw, shift, lnw, rows_ok), "lnw": obj.lnw,
-               "band": obj.band, "y": obj.flux * f / s, "err": obj.err * f / s}
+        # Solo la fotometría observada: los puntos sintéticos de espectros (caso A) tienen un piso
+        # de calibración propio y harían que el χ² de A y B no fuera comparable.
+        ph = (obj.origin == "phot") if obj.origin is not None else np.ones(obj.t.size, bool)
+        t_al = photcv.aligned_times(obj.t, obj.lnw, shift, lnw, rows_ok)
+        if ph.any():
+            pts = {"t": t_al[ph], "lnw": obj.lnw[ph], "band": obj.band[ph],
+                   "y": obj.flux[ph] * f / s, "err": obj.err[ph] * f / s}
     return m, w, pts
 
 
 # ------------------------------------------------------------------------------------ NMF
+def object_weights(groups, mode="none", cap=5.0):
+    """Factor por objeto que multiplica sus pesos en el NMF.
+    - "none": 1.
+    - "bands" (2026-11-25): cada grupo de `photcv.band_groups` pesa lo mismo en total
+      (n / (n_grupos · n_grupo)), normalizado a media 1 y con el cociente entre grupos limitado a
+      `cap`, para que dos o tres objetos no dominen H."""
+    groups = np.asarray(groups)
+    w = np.ones(groups.size)
+    if mode == "none" or np.unique(groups).size < 2:
+        return w
+    if mode != "bands":
+        raise ValueError(mode)
+    labels, counts = np.unique(groups, return_counts=True)
+    raw = {g: groups.size / (labels.size * c) for g, c in zip(labels, counts)}
+    lo = min(raw.values())
+    raw = {g: min(v, lo * cap) for g, v in raw.items()}
+    for g, v in raw.items():
+        w[groups == g] = v
+    return w / w.mean()
+
+
 def choose(cv):
     best_a, best = min(cv, key=lambda ak: cv[ak][0])
     for k in range(1, best):
@@ -231,19 +271,33 @@ def run_config(objs, variant, grid, args, out):
           flush=True)
 
     wmed = float(np.median(Wt[Wt > 0]))
+    groups = photcv.band_groups(pts)
+    obj_w = object_weights(groups, args.obj_weight, args.obj_weight_cap)
+    if args.obj_weight != "none":
+        # Después de `wmed`, para que el ridge (α · wmed) sea el mismo que sin pesos por objeto.
+        Wt = Wt * obj_w[:, None]
+        print("    pesos por objeto: " + ", ".join(
+            f"{g} ({(groups == g).sum()} obj) × {obj_w[groups == g][0]:.2f}"
+            for g in np.unique(groups)), flush=True)
     lnw_grid = np.log(wave)
     shape = (wave.size, t_grid.size)
-    cv = {}
+    cv, cv_groups = {}, {}
     for a in args.alphas:
         for k in range(1, args.kmax + 1):
             if args.cv == "phot":
                 # Doble validación contra la fotometría observada (`photcv`): objetos fuera para H,
                 # mitad de los puntos para W, la otra mitad para el χ².
+                gout = {}
                 mean, sd, _, n_eval = photcv.phot_cv(V, Wt, pts, good, shape, lnw_grid, t_grid, k,
-                                                     a * wmed, n_folds=args.folds)
+                                                     a * wmed, n_folds=args.folds,
+                                                     stat=args.cv_stat, groups=groups,
+                                                     group_out=gout)
                 cv[(a, k)] = (mean, sd, float(n_eval))
+                cv_groups[(a, k)] = {g: (float(np.mean(v)), float(np.std(v)))
+                                     for g, v in gout.items()}
+                gtxt = "; ".join(f"{g} {m:.2f}" for g, (m, _) in cv_groups[(a, k)].items())
                 print(f"    a={a:g} k={k}: χ²/punto de prueba {mean:.2f} ± {sd:.2f} "
-                      f"({n_eval} objetos evaluados)", flush=True)
+                      f"({n_eval} objetos evaluados; {gtxt})", flush=True)
             else:
                 mean, folds, med = wnmf.cv_score(V, Wt, k, frac=0.1, n_folds=args.folds,
                                                  n_iter=300, alpha=a * wmed)
@@ -264,18 +318,25 @@ def run_config(objs, variant, grid, args, out):
     per_obj = [photcv.score_object(Hf, lnw_grid, t_grid, p) if p is not None else None
                for p in pts]
     chi_obj = np.array([s[0] / s[1] if s else np.nan for s in per_obj])
+    obj_group_med = {g: float(np.nanmedian(chi_obj[groups == g]))
+                     for g in np.unique(groups) if np.isfinite(chi_obj[groups == g]).any()}
 
     os.makedirs(out, exist_ok=True)
     np.savez_compressed(os.path.join(out, "nmf.npz"), V=V, weights=Wt, W=W, H=H,
                         sns=np.array(sns), good=good, t_grid=t_grid, wave=wave,
-                        chi2_obj=chi_obj)
+                        chi2_obj=chi_obj, groups=groups, obj_weight=obj_w)
     summary = {"variant": variant, "n_obj": len(sns), "n_pix": int(V.shape[1]),
                "coverage": cover, "dropped": drop, "a": best_a, "k": best,
-               "chi2_red": chi2_red, "normalize": args.normalize, "cv_kind": args.cv,
+               "chi2_red": chi2_red, "normalize": args.normalize,
+               "cv_kind": f"phot-{args.cv_stat}" if args.cv == "phot" else args.cv,
+               "obj_weight": args.obj_weight, "t_max": float(t_grid[-1]),
+               "n_obj_group": {g: int((groups == g).sum()) for g in np.unique(groups)},
                "chi2_obj_median": float(np.nanmedian(chi_obj)) if np.isfinite(chi_obj).any()
                else None,
+               "chi2_obj_median_group": obj_group_med,
                "cv": [{"a": a, "k": k, "mean": v[0], "std": v[1],
-                       ("n_eval" if args.cv == "phot" else "median"): v[2]}
+                       ("n_eval" if args.cv == "phot" else "median"): v[2],
+                       **({"groups": cv_groups[(a, k)]} if (a, k) in cv_groups else {})}
                       for (a, k), v in cv.items()]}
     with open(os.path.join(out, "summary.json"), "w", encoding="utf-8") as f:
         json.dump(summary, f, indent=1)
@@ -329,6 +390,13 @@ def main(argv=None):
     ap.add_argument("--cv", choices=["phot", "cells"], default="phot",
                     help="phot: doble validación contra la fotometría (photcv, 2026-11-14); "
                          "cells: celdas ocultas de la imagen GP (la de antes, χ² ≈ 0)")
+    ap.add_argument("--cv-stat", choices=["median", "group", "pooled"], default="median",
+                    help="resumen por pliegue de la validación phot; group: mediana por grupo de "
+                         "bandas (pocas/multi) y promedio entre grupos (2026-11-25)")
+    ap.add_argument("--obj-weight", choices=["none", "bands"], default="none",
+                    help="bands: los objetos multibanda (≥3) y los de pocas bandas pesan lo mismo "
+                         "en total en el NMF (2026-11-25)")
+    ap.add_argument("--obj-weight-cap", type=float, default=5.0)
     ap.add_argument("--alphas", type=float, nargs="+", default=[0.01, 0.1])
     ap.add_argument("--out", default=os.path.join(HERE, "out", "grid"))
     args = ap.parse_args(argv)

@@ -85,3 +85,24 @@ def test_phot_cv_encuentra_k_verdadero_y_chi2_cercano_a_1():
     assert 0.5 < m2 < 2.0              # el k verdadero ajusta al nivel del ruido
     assert m4 > 0.9 * m2               # más componentes no mejoran (sin sobreajuste premiado)
     assert res[2][3] == len(pts)
+
+
+def test_band_groups_por_numero_de_bandas():
+    pts = [{"band": np.array(["g", "r", "g"])}, {"band": np.array(["B", "g", "r", "i"])}, None]
+    assert P.band_groups(pts).tolist() == ["pocas", "multi", "pocas"]
+
+
+def test_phot_cv_por_grupo_y_reporte():
+    V, Wt, pts, good, shape = _sample()
+    groups = np.array(["a" if i % 3 else "b" for i in range(len(pts))])
+    gout = {}
+    m, sd, folds, n = P.phot_cv(V, Wt, pts, good, shape, LNW, T, 2, alpha=0.0, n_folds=4,
+                                n_iter=400, stat="group", groups=groups, group_out=gout)
+    assert set(gout) == {"a", "b"}
+    assert len(folds) == 4 and n == len(pts)
+    # cada pliegue es el promedio de las medianas de sus grupos
+    assert np.allclose(folds, [np.mean([gout["a"][i], gout["b"][i]]) for i in range(4)])
+    # sin groups, stat="group" no tiene sentido
+    import pytest
+    with pytest.raises(ValueError):
+        P.phot_cv(V, Wt, pts, good, shape, LNW, T, 2, alpha=0.0, stat="group")
