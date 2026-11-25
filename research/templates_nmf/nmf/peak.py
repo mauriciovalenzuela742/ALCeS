@@ -13,6 +13,10 @@ Calidad (`check_peak`): el máximo no puede estar en el borde del rango con dato
 al menos un dato antes y uno después dentro de ±`window` días (por defecto, la longitud de escala
 temporal del GP). Sin eso el máximo es una extrapolación y el objeto (o la fila de λ) queda fuera.
 
+Ancho (2026-11-25): el diagnóstico de residuos de Ic-BL mostró que el exceso de χ² crece lejos del
+máximo (diversidad de ancho). `half_widths` mide t₋½ y t₊½ del pseudo-bolométrico para la variante
+`bolstretch`, que además del máximo estira el tiempo de cada objeto.
+
 Error de t_peak: semiancho del intervalo donde la curva supera (máximo − 1σ) del posterior; la σ
 del pseudo-bolométrico ignora la covarianza entre λ.
 
@@ -23,6 +27,9 @@ import numpy as np
 REF_WAVE = 5500.0
 C_AA = 2.99792458e18  # Å/s
 VARIANTS = ("bol", "band", "perlambda")
+# Además de VARIANTS (no entra en la grilla por defecto): `bolstretch` = máximo de `bol` más un
+# estiramiento del tiempo por objeto, s = t₊½ / mediana(t₊½) (ver `run_grid.stretch_factors`).
+STRETCH_VARIANTS = ("bolstretch",)
 
 
 def _refine(t, y, i):
@@ -51,6 +58,24 @@ def curve_peak(t, y, s):
         hi += 1
     err = max(0.5 * (t[hi] - t[lo]), 0.5 * float(np.median(np.diff(t))) if len(t) > 1 else 0.0)
     return float(tp), float(err), i
+
+
+def half_widths(t, y, i):
+    """(subida, caída) en días desde el máximo `i` hasta donde `y` cae a la mitad, interpolando
+    linealmente; NaN si la curva no llega a la mitad dentro de `t` (no se extrapola).
+    Son t₋½ y t₊½ de Prentice+16."""
+    t, y = np.asarray(t, float), np.asarray(y, float)
+    half = 0.5 * y[i]
+
+    def cross(idx):
+        for a, b in zip(idx[:-1], idx[1:]):
+            if y[b] <= half < y[a]:
+                return t[a] + (half - y[a]) * (t[b] - t[a]) / (y[b] - y[a])
+        return np.nan
+
+    rise = cross(np.arange(i, -1, -1))
+    dec = cross(np.arange(i, t.size))
+    return float(t[i] - rise), float(dec - t[i])
 
 
 def bol_curve(mean, var, wave):
@@ -94,8 +119,11 @@ def find_peaks(t, wave, mean, var, t_data, lnw_data, window, llam, ref_wave=REF_
         fb, sb = bol_curve(mean[covered], var[covered], wave[covered])
         tp, e, i = curve_peak(t, fb, sb)
         out["bol"] = (tp, e, check_peak(tp, i, t.size, t_data, window))
+        # Ancho del pseudo-bolométrico para `bolstretch` (2026-11-25): (t₋½, t₊½).
+        out["bol_width"] = half_widths(t, fb, i)
     else:
         out["bol"] = (np.nan, np.nan, "fuera_de_lambda")
+        out["bol_width"] = (np.nan, np.nan)
 
     j = int(np.argmin(np.abs(lnw - np.log(ref_wave))))
     if covered[j]:

@@ -29,3 +29,14 @@ def test_bands_limita_el_cociente_entre_grupos():
 
 def test_un_solo_grupo_no_cambia_nada():
     assert np.allclose(R.object_weights(["pocas"] * 4, "bands"), 1.0)
+
+
+def test_stretch_factors_mediana_y_limites():
+    s, ref = R.stretch_factors([10.0, 20.0, np.nan, 80.0, 2.0])
+    assert ref == 15.0
+    assert np.allclose(s, [10 / 15, 20 / 15, 1.0, 2.0, 0.5])
+
+
+def test_stretch_factors_sin_anchos():
+    s, ref = R.stretch_factors([np.nan, np.nan])
+    assert np.isnan(ref) and np.allclose(s, 1.0)

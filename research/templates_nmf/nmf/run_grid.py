@@ -159,6 +159,7 @@ def process_objects(ph, dist, grid, args):
         pk = peakmod.find_peaks(tf, wave, mean, var, obj.t, obj.lnw, window=lt, llam=ll)
         for v in ("bol", "band"):
             row[f"t_peak_{v}"], row[f"t_peak_err_{v}"], row[f"why_{v}"] = pk[v]
+        row["t_rise_half"], row["t_dec_half"] = pk["bol_width"]
         tps, _, why = pk["perlambda"]
         row["perlambda_rows_ok"] = int(sum(w == "" for w in why))
         obj.factor = float(lnu_factor(mu, z)) / L_UNIT
@@ -175,7 +176,14 @@ def aligned(obj, variant, grid, args):
     t_grid, wave = grid
     lnw = np.log(wave)
     lt, ll = obj.length_time, obj.length_wave
-    if variant == "perlambda":
+    s_t = 1.0  # estiramiento del tiempo: la imagen usa τ = (t − t_peak) / s_t
+    if variant == "bolstretch":
+        tp, _, why = obj.peaks["bol"]
+        if why:
+            return None
+        rows_ok, shift = np.ones(wave.size, bool), float(tp)
+        s_t = float(getattr(obj, "stretch", 1.0))
+    elif variant == "perlambda":
         tps, _, why = obj.peaks["perlambda"]
         rows_ok = np.array([w == "" for w in why])
         if rows_ok.sum() < 2:
@@ -186,10 +194,11 @@ def aligned(obj, variant, grid, args):
         if why:
             return None
         rows_ok, shift = np.ones(wave.size, bool), float(tp)
-    mean, var = gpgrid.predict_image(obj, t_grid, wave, shift)
-    mask = gpgrid.support_mask(obj.t, obj.lnw, t_grid, lnw, lt, ll, args.radius, shift)
+    t_phys = t_grid * s_t
+    mean, var = gpgrid.predict_image(obj, t_phys, wave, shift)
+    mask = gpgrid.support_mask(obj.t, obj.lnw, t_phys, lnw, lt, ll, args.radius, shift)
     mask &= rows_ok[:, None]
-    ncorr = gpgrid.correlation_factor(lt, ll, args.dt, float(np.mean(np.diff(lnw))))
+    ncorr = gpgrid.correlation_factor(lt, ll, args.dt * s_t, float(np.mean(np.diff(lnw))))
     f = obj.factor
     w = gpgrid.pixel_weights(var * f ** 2, mask, ncorr)
     m = mean * f
@@ -204,7 +213,7 @@ def aligned(obj, variant, grid, args):
         # Solo la fotometría observada: los puntos sintéticos de espectros (caso A) tienen un piso
         # de calibración propio y harían que el χ² de A y B no fuera comparable.
         ph = (obj.origin == "phot") if obj.origin is not None else np.ones(obj.t.size, bool)
-        t_al = photcv.aligned_times(obj.t, obj.lnw, shift, lnw, rows_ok)
+        t_al = photcv.aligned_times(obj.t, obj.lnw, shift, lnw, rows_ok) / s_t
         if ph.any():
             pts = {"t": t_al[ph], "lnw": obj.lnw[ph], "band": obj.band[ph],
                    "y": obj.flux[ph] * f / s, "err": obj.err[ph] * f / s}
@@ -233,6 +242,32 @@ def object_weights(groups, mode="none", cap=5.0):
     return w / w.mean()
 
 
+def stretch_factors(widths, lo=0.5, hi=2.0):
+    """s = ancho / mediana de los anchos medidos, acotado a [lo, hi]; 1 si no hay ancho.
+    Devuelve (s, referencia)."""
+    widths = np.asarray(widths, float)
+    ok = np.isfinite(widths) & (widths > 0)
+    if not ok.any():
+        return np.ones(widths.size), np.nan
+    ref = float(np.median(widths[ok]))
+    s = np.ones(widths.size)
+    s[ok] = np.clip(widths[ok] / ref, lo, hi)
+    return s, ref
+
+
+def set_stretch(objs):
+    """Fija `obj.stretch` con t₊½ del pseudo-bolométrico (objetos con máximo `bol` válido).
+    Devuelve un resumen para `summary.json`."""
+    valid = [o for o in objs if not o.peaks["bol"][2]]
+    s, ref = stretch_factors([o.peaks["bol_width"][1] for o in valid])
+    for o, si in zip(valid, s):
+        o.stretch = float(si)
+    n_meas = int(np.sum([np.isfinite(o.peaks["bol_width"][1]) for o in valid]))
+    print(f"    estiramiento: t₊½ de referencia {ref:.1f} d; medido en {n_meas} de {len(valid)}; "
+          f"s en [{s.min():.2f}, {s.max():.2f}]", flush=True)
+    return {"t_dec_half_ref": ref, "n_width_measured": n_meas, "n_valid": len(valid)}
+
+
 def choose(cv):
     best_a, best = min(cv, key=lambda ak: cv[ak][0])
     for k in range(1, best):
@@ -245,7 +280,8 @@ def choose(cv):
 
 def run_config(objs, variant, grid, args, out):
     t_grid, wave = grid
-    imgs, sns, pts, drop = [], [], [], {}
+    imgs, sns, pts, strs, drop = [], [], [], [], {}
+    stretch_info = set_stretch(objs) if variant in peakmod.STRETCH_VARIANTS else None
     for o in objs:
         r = aligned(o, variant, grid, args)
         if r is None:
@@ -258,6 +294,7 @@ def run_config(objs, variant, grid, args, out):
         imgs.append((m.ravel(), w.ravel()))
         sns.append(o.sn)
         pts.append(p)
+        strs.append(float(getattr(o, "stretch", 1.0)) if stretch_info else 1.0)
     if len(sns) < 5:
         return {"variant": variant, "n_obj": len(sns), "dropped": drop,
                 "error": "menos de 5 objetos"}
@@ -324,12 +361,14 @@ def run_config(objs, variant, grid, args, out):
     os.makedirs(out, exist_ok=True)
     np.savez_compressed(os.path.join(out, "nmf.npz"), V=V, weights=Wt, W=W, H=H,
                         sns=np.array(sns), good=good, t_grid=t_grid, wave=wave,
-                        chi2_obj=chi_obj, groups=groups, obj_weight=obj_w)
+                        chi2_obj=chi_obj, groups=groups, obj_weight=obj_w,
+                        stretch=np.array(strs))
     summary = {"variant": variant, "n_obj": len(sns), "n_pix": int(V.shape[1]),
                "coverage": cover, "dropped": drop, "a": best_a, "k": best,
                "chi2_red": chi2_red, "normalize": args.normalize,
                "cv_kind": f"phot-{args.cv_stat}" if args.cv == "phot" else args.cv,
                "obj_weight": args.obj_weight, "t_max": float(t_grid[-1]),
+               "stretch": stretch_info,
                "n_obj_group": {g: int((groups == g).sum()) for g in np.unique(groups)},
                "chi2_obj_median": float(np.nanmedian(chi_obj)) if np.isfinite(chi_obj).any()
                else None,
@@ -361,7 +400,8 @@ def plot(H, good, grid, out, variant):
         ticks = np.linspace(0, wave.size - 1, 4).astype(int)
         ax.set_yticks(ticks + 0.5, [f"{wave[i]:.0f}" for i in ticks])
         ax.set_title(f"componente {c + 1}")
-        ax.set_xlabel("días desde el máximo (" + variant + ")")
+        ax.set_xlabel("(t − t_max) / s  [d]" if variant in peakmod.STRETCH_VARIANTS
+                      else "días desde el máximo (" + variant + ")")
     axes[0, 0].set_ylabel("λ en reposo [Å]")
     fig.tight_layout()
     fig.savefig(os.path.join(out, "components.png"), dpi=120)
