@@ -137,6 +137,12 @@ def targets():
                      for s, n in zip(d["sample"], d["sn"])]
     host_tab = {"csp_snii": gutierrez_hosts(), "csp_sesn": stritzinger_hosts(),
                 "cfa_sesn": bianco_hosts()}
+    # Muestras con columna `host` propia (p. ej. ptf_icbl); las demás, sin host conocido.
+    for k, smp in samples.items():
+        if k not in host_tab:
+            host_tab[k] = ({norm_name(n): str(h) for n, h in zip(smp["sn"], smp["host"])
+                            if isinstance(h, str) and h and not h.startswith("Anon")}
+                           if "host" in smp.columns else {})
     d["host"] = [host_tab[s].get(norm_name(n), "") for s, n in zip(d["sample"], d["sn"])]
     cache = {}
     for col in ("pgc", "leda_name", "host_ra", "host_dec", "host_v"):

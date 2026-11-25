@@ -219,6 +219,44 @@ python research/templates_nmf/assemble/forced_phot.py build
   ZTF × √<χ²> si supera 1, cortes de ATLAS (`err`=0, chi/N ≤ 3) y promedio pesado por noche.
   Los resultados de ZTF FPS llegan por correo: cada tabla va a `catalog/objects/raw/ztf_fps/<oid>.txt`.
   `nmf/run_grid.py` usa `photometry_forced.csv` cuando existe y las alertas para el resto.
-- **Espectros (caso A):** pendientes. WISeREP pide cuenta y no encontramos su API documentada;
-  el plan es leer espectros ya descargados (a mano o con un cliente de WISeREP) con el mismo
-  integrador de `spec_synphot.py`.
+- **Espectros (caso A):** ver el paso 8.
+
+## Paso 7: Ic-BL de (i)PTF, Taddia+19 (`build_ptf_icbl.py`, 2026-11-14)
+
+```
+python research/templates_nmf/assemble/build_ptf_icbl.py
+```
+
+- 34 Ic-BL de PTF e iPTF (2009–2017), Bgriz (más V en iPTF15eov), con resta de template. 27 con
+  ≥15 puntos.
+- La fotometría no está en CDS ni en WISeREP: el paper dice que "se publicará en WISeREP", pero
+  los objetos no la tienen allí. La tabla final está en un enlace de Dropbox comentado en la fuente
+  LaTeX del paper (arXiv:1811.09544, línea 377). La tabla de la muestra (coordenadas, z, host,
+  E(B-V)_MW) sale de la misma fuente.
+- g r i z en AB (el paper lo dice para P48 y P60). B y V se toman como Vega (el paper lo dice para
+  LCO y no lo aclara para P60) y llevan 0.05 mag de error sistemático extra.
+- Marcas: `grb` (iPTF13bxl = SN 2013dx, iPTF14bfu: curva temprana con afterglow posible) y
+  `z_snid` (PTF12grr: z del ajuste de SNID, no del host).
+- Distancias: con nuestro flujo de Hubble, μ − μ(Taddia) tiene mediana −0.008 mag. iPTF16coi
+  (z = 0.0036, UGC 11868) no tiene distancia independiente en CF4, CF3 ni NED-D: queda fuera.
+
+## Paso 8: espectros de Ic-BL de WISeREP (`build_wiserep_icbl.py`, `spec_recal.py`, 2026-11-14)
+
+```
+WISEREP_API_KEY=... python research/templates_nmf/assemble/build_wiserep_icbl.py
+```
+
+- API: `https://www.wiserep.org/search/spectra?...&format=json&personal_api_key=<key>` devuelve un
+  zip con los metadatos; con `files_type=ascii`, también los archivos. La key es personal ("My
+  Account" en WISeREP) y va solo por variable de entorno.
+- 990 espectros públicos de 210 Ic-BL (2026-11-14). Cruce con la clase `icbl`: 29 de 34 (i)PTF
+  (17 con ≥3 noches), 4 de 9 CfA, 2 de 2 CSP y 82 de 96 ZTF (casi siempre solo el espectro de
+  clasificación).
+- Recalibración gris (`spec_recal.py`): la calibración absoluta de los espectros es heterogénea
+  (262 de 990 en unidades "Other"). Cada espectro se escala por la mediana de f_fot/f_sint en las
+  bandas del objeto con fotometría a ≤ 3 d antes y después. Sin ancla, se descarta. Los puntos que
+  quedan son bandas nuevas (U, i, z; `EXTRA`) y bandas del objeto sin fotometría a ≤ 2 d. Error:
+  0.1 mag más la dispersión de la escala entre bandas.
+- La misma recalibración se aplica ahora a los espectros de SNII de Gutiérrez+17
+  (`spec_synphot.py`): con su flujo absoluto, el caso A de SNII daba un χ²/punto mediano de 22–53
+  frente a 0.5–2.8 del caso B.

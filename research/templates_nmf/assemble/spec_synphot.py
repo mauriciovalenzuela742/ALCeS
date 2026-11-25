@@ -20,6 +20,12 @@ Cómo se integra:
 - Corrección por la Vía Láctea con la misma ley que la fotometría (`mw_extinction.a_lambda`),
   evaluada en el centro de la banda.
 - Error: un piso de calibración `floor_mag` (0.1 mag por defecto), sin ruido del espectro.
+- Recalibración gris (desde 2026-11-14, `spec_recal.py`): cada espectro se escala a la fotometría
+  de CSP-I de su época (mediana de f_fot/f_sint en las bandas con fotometría a ≤ `--max-gap` días,
+  8 por defecto: el plateau es suave y la cadencia de CSP-I es de varios días)
+  y se descartan los puntos sintéticos en bandas con fotometría a ≤ `--gap-keep` días. Con el
+  flujo absoluto de los espectros, el caso A daba un χ²/punto mediano de 22–53 en la validación
+  contra la fotometría. `--no-recal` vuelve al comportamiento anterior.
 - Si dos archivos de la misma noche (brazo azul y rojo) cubren la misma banda, se promedian.
 - Unidades: se aceptan los FITS con BUNIT de flujo (erg/cm2/s/A). Los que no declaran BUNIT (o
   traen un valor ilegible) se usan suponiendo f_λ y quedan marcados (`bunit_assumed`). COUNTS y
@@ -39,6 +45,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "..", "catalog", "objects", "scripts"))
 from mw_extinction import a_lambda  # noqa: E402
+from spec_recal import recalibrate_table  # noqa: E402
 
 C_AA = 2.99792458e18  # Å/s
 UJY = 1e-29
@@ -145,6 +152,10 @@ def main(argv=None):
 
     ap = argparse.ArgumentParser()
     ap.add_argument("--floor-mag", type=float, default=0.1)
+    ap.add_argument("--max-gap", type=float, default=8.0)
+    ap.add_argument("--gap-keep", type=float, default=2.0)
+    ap.add_argument("--no-recal", action="store_true",
+                    help="flujo absoluto de los espectros, sin escalar a la fotometría")
     ap.add_argument("--out", default=os.path.join(HERE, "out", "csp_snii", "synphot.csv"))
     args = ap.parse_args(argv)
 
@@ -158,12 +169,23 @@ def main(argv=None):
     lam = {b: lam.get(b, 0.5 * (lo + hi)) for b, (lo, hi) in TOPHAT.items()}
     base = os.path.join(RAW, "csp_snii_spectra_gutierrez17")
     d = synphot_rows(index, sample, base, args.floor_mag, lam)
+    n_raw = len(d)
+    if not args.no_recal:
+        # Escala gris de cada espectro contra la fotometría de CSP-I (`spec_recal.py`). Los
+        # espectros de SN sin fotometría cercana se conservan sin recalibrar (recal=False): son
+        # los que el caso A suma (SN con solo espectros).
+        good = phot[phot["in_sample"] & phot["fnu_ujy"].notna()]
+        d = recalibrate_table(d, good, args.max_gap, args.gap_keep, args.floor_mag,
+                              keep_unanchored=True)
     d.to_csv(args.out, index=False, float_format="%.6g")
     has_phot = set(phot[phot["in_sample"] & phot["fnu_ujy"].notna()]["sn"])
     only = d[~d["sn"].isin(has_phot)]
-    print(f"{len(d)} puntos sintéticos de {d['sn'].nunique()} SNe "
+    recal = (f"; recalibrados {int(d['recal'].sum())}, sin ancla {int((~d['recal']).sum())}, "
+             f"escala mediana {d.loc[d['recal'], 'scale'].median():.2f}"
+             if "recal" in d else "")
+    print(f"{len(d)} puntos sintéticos (de {n_raw}) de {d['sn'].nunique()} SNe "
           f"({only['sn'].nunique()} sin fotometría de Anderson+24); "
-          f"{int(d['bunit_assumed'].sum())} con BUNIT supuesto -> {args.out}")
+          f"{int(d['bunit_assumed'].sum())} con BUNIT supuesto{recal} -> {args.out}")
     return 0
 
 

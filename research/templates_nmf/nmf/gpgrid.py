@@ -61,6 +61,7 @@ class ObjectGP:
     dropped_bands: list = field(default_factory=list)
     flux: np.ndarray = None        # f_nu [µJy] de cada punto (para validar contra los datos)
     err: np.ndarray = None
+    origin: np.ndarray = None      # "phot" o "spec" (fotometría sintética) de cada punto
 
     @property
     def length_time(self):
@@ -71,18 +72,22 @@ class ObjectGP:
         return float(np.exp(self.theta[2]))
 
 
-def fit_object(sn, mjd, band, lam_obs, flux, err, z, t0=None, maxb=MAXB, jitter="auto"):
+def fit_object(sn, mjd, band, lam_obs, flux, err, z, t0=None, maxb=MAXB, jitter="auto",
+               origin=None):
     """Ajusta el GP de un objeto. `lam_obs` es la λ_eff del filtro de cada punto (sistema del
-    observador); por banda se usa su mediana."""
+    observador); por banda se usa su mediana. `origin` ("phot"/"spec" por punto) solo se guarda,
+    para validar después contra la fotometría real."""
     import gpimg
 
     mjd, flux, err = (np.asarray(x, float) for x in (mjd, flux, err))
     band = np.asarray(band).astype(str)
     lam_obs = np.asarray(lam_obs, float)
+    origin = (np.full(mjd.size, "phot") if origin is None else np.asarray(origin).astype(str))
     ok = np.isfinite(mjd) & np.isfinite(flux) & np.isfinite(err) & (err > 0) & np.isfinite(lam_obs)
-    mjd, band, lam_obs, flux, err = mjd[ok], band[ok], lam_obs[ok], flux[ok], err[ok]
+    mjd, band, lam_obs, flux, err, origin = (x[ok] for x in (mjd, band, lam_obs, flux, err, origin))
     keep, dropped = select_bands(band, maxb)
-    mjd, band, lam_obs, flux, err = mjd[keep], band[keep], lam_obs[keep], flux[keep], err[keep]
+    mjd, band, lam_obs, flux, err, origin = (x[keep] for x in (mjd, band, lam_obs, flux, err,
+                                                                 origin))
     if t0 is None:
         t0 = float(np.median(mjd))
     t = (mjd - t0) / (1.0 + z)
@@ -97,7 +102,7 @@ def fit_object(sn, mjd, band, lam_obs, flux, err, z, t0=None, maxb=MAXB, jitter=
         gp.theta = th
     lnw = np.log(np.array([waves[b] for b in band]))
     return ObjectGP(sn, float(z), t0, t, band, lnw, waves, gp, th, use_j, float(nll), conv,
-                    dropped, flux, err)
+                    dropped, flux, err, origin)
 
 
 def support_mask(t_data, lnw_data, t_grid, lnw_grid, lt, llam, radius=1.0, shift=0.0):
