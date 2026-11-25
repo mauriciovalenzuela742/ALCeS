@@ -40,3 +40,16 @@ def test_stretch_factors_mediana_y_limites():
 def test_stretch_factors_sin_anchos():
     s, ref = R.stretch_factors([np.nan, np.nan])
     assert np.isnan(ref) and np.allclose(s, 1.0)
+
+
+def test_set_stretch_dos_lados_y_respaldo():
+    from types import SimpleNamespace as NS
+    objs = [NS(peaks={"bol": (0.0, 1.0, ""), "bol_width": (5.0, 10.0)}),
+            NS(peaks={"bol": (0.0, 1.0, ""), "bol_width": (np.nan, 20.0)}),
+            NS(peaks={"bol": (0.0, 1.0, ""), "bol_width": (15.0, 30.0)}),
+            NS(peaks={"bol": (np.nan, np.nan, "borde"), "bol_width": (1.0, 1.0)})]
+    info = R.set_stretch(objs, rise=True)
+    assert info["n_valid"] == 3 and info["n_rise_measured"] == 2
+    assert np.allclose([o.stretch for o in objs[:3]], [0.5, 1.0, 1.5])
+    assert np.allclose([o.stretch_rise for o in objs[:3]], [0.5, 1.0, 1.5])
+    assert not hasattr(objs[3], "stretch")

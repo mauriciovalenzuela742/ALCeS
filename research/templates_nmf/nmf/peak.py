@@ -29,7 +29,21 @@ C_AA = 2.99792458e18  # Å/s
 VARIANTS = ("bol", "band", "perlambda")
 # Además de VARIANTS (no entra en la grilla por defecto): `bolstretch` = máximo de `bol` más un
 # estiramiento del tiempo por objeto, s = t₊½ / mediana(t₊½) (ver `run_grid.stretch_factors`).
-STRETCH_VARIANTS = ("bolstretch",)
+# `bolstretch2` (2026-11-25): dos estiramientos, s_r = t₋½ / mediana antes del máximo y
+# s_d = t₊½ / mediana después; s_r = 1 si la subida no está observada.
+STRETCH_VARIANTS = ("bolstretch", "bolstretch2")
+
+
+def stretch_time(tau, s_rise, s_dec):
+    """Tiempo desde el máximo en días físicos para un τ de la grilla: τ·s_rise antes, τ·s_dec después."""
+    tau = np.asarray(tau, float)
+    return np.where(tau < 0, tau * s_rise, tau * s_dec)
+
+
+def unstretch_time(dt, s_rise, s_dec):
+    """Inversa de `stretch_time`: τ para un tiempo físico desde el máximo."""
+    dt = np.asarray(dt, float)
+    return np.where(dt < 0, dt / s_rise, dt / s_dec)
 
 
 def _refine(t, y, i):

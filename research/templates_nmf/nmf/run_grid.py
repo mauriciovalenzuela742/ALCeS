@@ -176,13 +176,16 @@ def aligned(obj, variant, grid, args):
     t_grid, wave = grid
     lnw = np.log(wave)
     lt, ll = obj.length_time, obj.length_wave
-    s_t = 1.0  # estiramiento del tiempo: la imagen usa τ = (t − t_peak) / s_t
-    if variant == "bolstretch":
+    # Estiramiento del tiempo: la imagen usa τ = (t − t_peak) / s, con s = s_r antes del máximo y
+    # s = s_d después (`peak.stretch_time`). Sin estiramiento, s_r = s_d = 1.
+    s_r = s_d = 1.0
+    if variant in peakmod.STRETCH_VARIANTS:
         tp, _, why = obj.peaks["bol"]
         if why:
             return None
         rows_ok, shift = np.ones(wave.size, bool), float(tp)
-        s_t = float(getattr(obj, "stretch", 1.0))
+        s_d = float(getattr(obj, "stretch", 1.0))
+        s_r = float(getattr(obj, "stretch_rise", 1.0)) if variant == "bolstretch2" else s_d
     elif variant == "perlambda":
         tps, _, why = obj.peaks["perlambda"]
         rows_ok = np.array([w == "" for w in why])
@@ -194,11 +197,14 @@ def aligned(obj, variant, grid, args):
         if why:
             return None
         rows_ok, shift = np.ones(wave.size, bool), float(tp)
-    t_phys = t_grid * s_t
+    t_phys = peakmod.stretch_time(t_grid, s_r, s_d)
     mean, var = gpgrid.predict_image(obj, t_phys, wave, shift)
     mask = gpgrid.support_mask(obj.t, obj.lnw, t_phys, lnw, lt, ll, args.radius, shift)
     mask &= rows_ok[:, None]
-    ncorr = gpgrid.correlation_factor(lt, ll, args.dt * s_t, float(np.mean(np.diff(lnw))))
+    # Píxeles correlacionados: con dos estiramientos el paso en t físico cambia en el máximo; se
+    # usa la media geométrica (aproximación; solo escala los pesos de todo el objeto).
+    ncorr = gpgrid.correlation_factor(lt, ll, args.dt * np.sqrt(s_r * s_d),
+                                      float(np.mean(np.diff(lnw))))
     f = obj.factor
     w = gpgrid.pixel_weights(var * f ** 2, mask, ncorr)
     m = mean * f
@@ -213,7 +219,8 @@ def aligned(obj, variant, grid, args):
         # Solo la fotometría observada: los puntos sintéticos de espectros (caso A) tienen un piso
         # de calibración propio y harían que el χ² de A y B no fuera comparable.
         ph = (obj.origin == "phot") if obj.origin is not None else np.ones(obj.t.size, bool)
-        t_al = photcv.aligned_times(obj.t, obj.lnw, shift, lnw, rows_ok) / s_t
+        t_al = peakmod.unstretch_time(photcv.aligned_times(obj.t, obj.lnw, shift, lnw, rows_ok),
+                                      s_r, s_d)
         if ph.any():
             pts = {"t": t_al[ph], "lnw": obj.lnw[ph], "band": obj.band[ph],
                    "y": obj.flux[ph] * f / s, "err": obj.err[ph] * f / s}
@@ -255,17 +262,24 @@ def stretch_factors(widths, lo=0.5, hi=2.0):
     return s, ref
 
 
-def set_stretch(objs):
-    """Fija `obj.stretch` con t₊½ del pseudo-bolométrico (objetos con máximo `bol` válido).
-    Devuelve un resumen para `summary.json`."""
+def set_stretch(objs, rise=False):
+    """Fija `obj.stretch` (caída, t₊½) y, con `rise`, `obj.stretch_rise` (subida, t₋½) del
+    pseudo-bolométrico, en los objetos con máximo `bol` válido. Sin ancho medido, s = 1 (la mediana
+    de la población). Devuelve un resumen para `summary.json`."""
     valid = [o for o in objs if not o.peaks["bol"][2]]
-    s, ref = stretch_factors([o.peaks["bol_width"][1] for o in valid])
-    for o, si in zip(valid, s):
-        o.stretch = float(si)
-    n_meas = int(np.sum([np.isfinite(o.peaks["bol_width"][1]) for o in valid]))
-    print(f"    estiramiento: t₊½ de referencia {ref:.1f} d; medido en {n_meas} de {len(valid)}; "
-          f"s en [{s.min():.2f}, {s.max():.2f}]", flush=True)
-    return {"t_dec_half_ref": ref, "n_width_measured": n_meas, "n_valid": len(valid)}
+    info = {"n_valid": len(valid)}
+    for side, idx, attr in (("dec", 1, "stretch"), ("rise", 0, "stretch_rise")):
+        if side == "rise" and not rise:
+            continue
+        w = np.array([o.peaks["bol_width"][idx] for o in valid], float)
+        s, ref = stretch_factors(w)
+        for o, si in zip(valid, s):
+            setattr(o, attr, float(si))
+        n_meas = int(np.isfinite(w).sum())
+        info.update({f"t_{side}_half_ref": ref, f"n_{side}_measured": n_meas})
+        print(f"    estiramiento ({side}): t½ de referencia {ref:.1f} d; medido en {n_meas} de "
+              f"{len(valid)}; s en [{s.min():.2f}, {s.max():.2f}]", flush=True)
+    return info
 
 
 def choose(cv):
@@ -281,7 +295,8 @@ def choose(cv):
 def run_config(objs, variant, grid, args, out):
     t_grid, wave = grid
     imgs, sns, pts, strs, drop = [], [], [], [], {}
-    stretch_info = set_stretch(objs) if variant in peakmod.STRETCH_VARIANTS else None
+    stretch_info = (set_stretch(objs, rise=(variant == "bolstretch2"))
+                    if variant in peakmod.STRETCH_VARIANTS else None)
     for o in objs:
         r = aligned(o, variant, grid, args)
         if r is None:
@@ -294,7 +309,8 @@ def run_config(objs, variant, grid, args, out):
         imgs.append((m.ravel(), w.ravel()))
         sns.append(o.sn)
         pts.append(p)
-        strs.append(float(getattr(o, "stretch", 1.0)) if stretch_info else 1.0)
+        strs.append((float(getattr(o, "stretch_rise", getattr(o, "stretch", 1.0))),
+                     float(getattr(o, "stretch", 1.0))) if stretch_info else (1.0, 1.0))
     if len(sns) < 5:
         return {"variant": variant, "n_obj": len(sns), "dropped": drop,
                 "error": "menos de 5 objetos"}
@@ -400,7 +416,7 @@ def plot(H, good, grid, out, variant):
         ticks = np.linspace(0, wave.size - 1, 4).astype(int)
         ax.set_yticks(ticks + 0.5, [f"{wave[i]:.0f}" for i in ticks])
         ax.set_title(f"componente {c + 1}")
-        ax.set_xlabel("(t − t_max) / s  [d]" if variant in peakmod.STRETCH_VARIANTS
+        ax.set_xlabel("τ = (t − t_max) / s  [d]" if variant in peakmod.STRETCH_VARIANTS
                       else "días desde el máximo (" + variant + ")")
     axes[0, 0].set_ylabel("λ en reposo [Å]")
     fig.tight_layout()

@@ -57,7 +57,7 @@ def build(args):
     objs, table = R.process_objects(ph, R.load_distances(), grid, ga)
     sample = table.set_index("sn")["sample"]
     if args.variant in R.peakmod.STRETCH_VARIANTS:
-        R.set_stretch(objs)
+        R.set_stretch(objs, rise=(args.variant == "bolstretch2"))
     imgs, sns, pts = [], [], []
     for o in objs:
         r = R.aligned(o, args.variant, grid, ga)
