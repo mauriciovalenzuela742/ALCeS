@@ -48,7 +48,9 @@ C_AA = 2.99792458e18              # Å/s
 PC_CM = 3.0856775814913673e18
 FOUR_PI_D2 = 4.0 * np.pi * (10.0 * PC_CM) ** 2
 V19_DIR = os.path.expanduser("~/SNDATA_ROOT/models/NON1ASED/NON1ASED.V19_CC+HostXT")
-INDEX0 = 9001                     # V19 usa 701–767
+# Índice NON1A del primer SED. SNANA aborta en read_NON1A_LIST con índices de 4 cifras (9001,
+# probado 2026-11-26); V19 usa 701–767, así que se parte en 801.
+INDEX0 = 801
 
 
 # ------------------------------------------------------------------------------------ modelo
@@ -229,6 +231,7 @@ def main(argv=None):
     ap.add_argument("--name", default="ALCES_NMF_IcBL")
     ap.add_argument("--case", default="A")
     ap.add_argument("--sntype", type=int, default=35)
+    ap.add_argument("--index0", type=int, default=INDEX0, help="índice NON1A del primer SED")
     ap.add_argument("--lam-min", type=float, default=1700.0)
     ap.add_argument("--lam-max", type=float, default=11000.0)
     ap.add_argument("--dlam", type=float, default=10.0)
@@ -262,7 +265,7 @@ def main(argv=None):
                   [f"{fn}: reconstruccion NMF (k = {s['k']}) de {sn}; F_lambda [erg/s/cm2/A] a 10 pc",
                    f"fase en reposo desde el maximo pseudo-bolometrico; s_sub {s_r:.3f}, "
                    f"s_caida {s_d:.3f}; {args.name}, commit {rev}"])
-        idx = INDEX0 + i
+        idx = args.index0 + i
         listing.append(f"NON1A:  {idx}  Ic-BL  {fn}")
         lines.append(f"NON1A:          {idx}  {wgt:.6f}    0.00      0.00    {args.sntype}  "
                      f"## Ic-BL    {sn}")
