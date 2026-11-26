@@ -75,6 +75,7 @@ def build(args):
     groups = photcv.band_groups(pts)
     lnw_grid, shape = np.log(wave), (wave.size, t_grid.size)
     rows = []
+    wanted = set(args.plot or [])
     for fold, test in enumerate(photcv.object_folds(V.shape[0], 5, 0)):
         train = np.setdiff1d(np.arange(V.shape[0]), test)
         _, H, _ = wnmf.fit(V[train], Wt[train], args.k, n_iter=300, alpha=alpha, seed=0)
@@ -82,12 +83,63 @@ def build(args):
         for i in test:
             if pts[i] is None:
                 continue
+            if sns[i] in wanted:
+                # Con la H de su pliegue (el objeto no entró al ajuste de H).
+                obj = next(o for o in objs if o.sn == sns[i])
+                plot_object(Hf, lnw_grid, t_grid, pts[i], obj, table.set_index("sn").loc[sns[i]],
+                            args.out)
             d = residuals_object(Hf, lnw_grid, t_grid, pts[i])
             if d is None:
                 continue
             rows.append(d.assign(sn=sns[i], sample=sample.get(sns[i], ""), group=groups[i],
                                  fold=fold))
+    missing = wanted - set(sns)
+    if missing:
+        print("sin imagen alineada (no entran al NMF):", sorted(missing))
     return pd.concat(rows, ignore_index=True)
+
+
+def plot_object(Hf, lnw_grid, t_grid, pts, obj, row, out):
+    """Fotometría alineada y ajuste del template (W con todos los puntos, H sin el objeto), por
+    banda, en L_nu vs τ. Escribe `out/obj_<sn>.png` e imprime los datos de alineación."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    A, ok = photcv.interp_components(Hf, lnw_grid, t_grid, pts["lnw"], pts["t"])
+    w = 1.0 / pts["err"] ** 2
+    W = wnmf.transform(pts["y"][ok][None, :], w[ok][None, :], A[ok].T)[0]
+    chi = float(np.mean(((pts["y"][ok] - A[ok] @ W) / pts["err"][ok]) ** 2))
+    s_r = getattr(obj, "stretch_rise", getattr(obj, "stretch", 1.0))
+    s_d = getattr(obj, "stretch", 1.0)
+    info = (f"{obj.sn} ({row['sample']}): z = {row['z']:.4f}, μ = {row['mu']:.2f} "
+            f"({row['dist_method']}); bandas {row['bands']}; {int(row['n_points'])} puntos "
+            f"({int(row['n_spec_points'])} de espectros); t_max(bol) = {row['t_peak_bol']:.1f} d "
+            f"± {row['t_peak_err_bol']:.1f}; t₋½ = {row['t_rise_half']:.1f} d, t₊½ = "
+            f"{row['t_dec_half']:.1f} d; s_sub = {s_r:.2f}, s_caída = {s_d:.2f}; "
+            f"l_t = {row['l_time']:.1f} d, l_λ = {row['l_wave']:.2f}; χ²/punto (todos, H fuera) "
+            f"= {chi:.1f}; puntos fuera de la grilla: {int((~ok).sum())}")
+    print(info, flush=True)
+    bands = list(dict.fromkeys(pts["band"]))
+    fig, ax = plt.subplots(figsize=(7.5, 4.8))
+    tt = np.linspace(t_grid[0], t_grid[-1], 400)
+    for c, b in enumerate(bands):
+        m = pts["band"] == b
+        col = f"C{c % 10}"
+        ax.errorbar(pts["t"][m], pts["y"][m], pts["err"][m], fmt="o", ms=3, color=col,
+                    label=f"{b} ({np.exp(pts['lnw'][m][0]):.0f} Å)")
+        Ab, okb = photcv.interp_components(Hf, lnw_grid, t_grid,
+                                           np.full(tt.size, pts["lnw"][m][0]), tt)
+        mod = np.where(okb, Ab @ W, np.nan)
+        ax.plot(tt, mod, "-", color=col, lw=1)
+    ax.set_xlabel("τ = (t − t_max) / s  [d]")
+    ax.set_ylabel("L_ν [1e27 erg/s/Hz]")
+    ax.set_title(f"{obj.sn}: χ²/punto {chi:.1f}; s_sub {s_r:.2f}, s_caída {s_d:.2f}")
+    ax.legend(fontsize=7, ncol=2)
+    fig.tight_layout()
+    os.makedirs(out, exist_ok=True)
+    fig.savefig(os.path.join(out, f"obj_{obj.sn}.png"), dpi=110)
+    plt.close(fig)
 
 
 def _md(t):
@@ -148,6 +200,8 @@ def main(argv=None):
     ap.add_argument("--wave-max", type=float, default=8800.0)
     ap.add_argument("--n-wave", type=int, default=20)
     ap.add_argument("--out", default=os.path.join(HERE, "out", "diag"))
+    ap.add_argument("--plot", nargs="*", default=[],
+                    help="SN a graficar (datos alineados y ajuste con H sin el objeto)")
     args = ap.parse_args(argv)
     d = build(args)
     os.makedirs(args.out, exist_ok=True)
