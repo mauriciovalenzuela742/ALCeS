@@ -145,8 +145,15 @@ class V19LogShape:
 
 
 def reconstruct(m, i):
-    """L_ν [erg/s/Hz] del objeto i en (λ de la grilla, τ)."""
-    return (m["W"][i] @ m["H"]).reshape(m["wave"].size, m["t_grid"].size) * L_UNIT
+    """L_ν [erg/s/Hz] del objeto i en (λ de la grilla, τ). Si H solo tiene los píxeles con soporte
+    (`good`, corridas con máscara), el resto queda en 0 y lo reemplaza `fill_template`."""
+    shape = (m["wave"].size, m["t_grid"].size)
+    v = m["W"][i] @ m["H"]
+    if v.size != shape[0] * shape[1]:
+        full = np.zeros(shape[0] * shape[1])
+        full[np.asarray(m["good"]).ravel()] = v
+        v = full
+    return v.reshape(shape) * L_UNIT
 
 
 # ------------------------------------------------------------------------------------ V19

@@ -206,3 +206,11 @@ def test_v19_placeholder_is_missing_not_zero(tmp_path):
     lam = np.array([10000.0, 10200.0, 10800.0])
     s = E.V19Shape(str(tmp_path), lam, (3300.0, 8800.0), smooth_aa=0)(np.array([0.0]))
     assert np.all(s > 0.5) and np.isclose(s[0, 2], s[0, 1])
+
+
+def test_reconstruct_con_h_solo_en_pixeles_buenos():
+    good = np.array([[True, False], [True, True]])
+    m = {"W": np.array([[2.0]]), "H": np.array([[1.0, 3.0, 4.0]]), "good": good,
+         "wave": np.array([4000.0, 5000.0]), "t_grid": np.array([0.0, 1.0])}
+    out = E.reconstruct(m, 0) / E.L_UNIT
+    assert np.allclose(out, [[2.0, 0.0], [6.0, 8.0]])
