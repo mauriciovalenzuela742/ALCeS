@@ -69,6 +69,101 @@ def test_v19_shape_splices_at_edges(tmp_path):
     assert np.allclose(s[:, 0], (2000 / 3300) ** 2, rtol=1e-3)
 
 
+def _rise_lnu(tau, t0=-15.0):
+    # L ∝ (τ − t0)² antes del máximo (τ = 0) y caída lineal después; dos filas de λ.
+    prof = np.where(tau < 0, np.clip(tau - t0, 0, None) ** 2 / t0 ** 2, np.exp(-tau / 20.0))
+    return np.vstack([prof, 0.5 * prof])
+
+
+def test_rise_is_zero_before_explosion_and_continuous_at_match():
+    tau = np.arange(-30.0, 31.0, 3.0)
+    lnu = _rise_lnu(tau)
+    t_new, out = E.apply_rise(lnu, tau, -9.0, -20.0, n=2.0)
+    assert np.all(np.diff(t_new) > 0)
+    assert np.all(out[:, t_new <= -20.0] == 0)
+    im = np.flatnonzero(np.isclose(t_new, -9.0))[0]
+    assert np.allclose(out[:, im], lnu[:, tau == -9.0][:, 0])
+    # justo antes de τ_m la subida tiende al valor en τ_m
+    assert np.allclose(out[:, im - 1], lnu[:, tau == -9.0][:, 0] * ((-9.5 + 20) / 11) ** 2)
+    # sin épocas originales anteriores a τ_m
+    assert t_new[t_new < -9.0].size == 2 + np.arange(-19.5, -9.0 - 1e-6, 0.5).size
+
+
+def test_tau_exp_from_slope_of_power_law():
+    tau = np.arange(-30.0, 31.0, 1.0)
+    lbol = _rise_lnu(tau, t0=-15.0)[0]
+    tau_m, tau_exp, ok = E.rise_params(tau, lbol, n=2.0, frac=0.3)
+    assert ok and tau_m < 0
+    # Diferencia hacia adelante sobre (τ+15)²: sesgo de paso chico; con paso 1 d, error < 1 d.
+    assert abs(tau_exp - (-15.0)) < 1.0
+
+
+def test_explosion_taus_and_match_epoch(tmp_path):
+    import pandas as pd
+    pd.DataFrame({"sn": ["a", "b", "c"], "method": ["fit", "taddia19", "sin_datos"],
+                  "t_rise_rest": [16.0, 20.0, np.nan], "t_rise_half": [8.0, 16.0, 8.0]}
+                 ).to_csv(tmp_path / "explosion.csv", index=False)
+    m = {"sns": np.array(["a", "b", "c"]), "stretch": np.array([[1.0, 1.0], [2.0, 1.0], [1.0, 1.0]])}
+    measured, c, calib = E.explosion_taus(str(tmp_path / "explosion.csv"), m)
+    assert np.isclose(c, np.median([16 / 8, 20 / 16]))
+    assert measured["a"] == (-16.0, "fit") and measured["b"] == (-10.0, "taddia19")
+    assert "c" not in measured and np.isclose(calib, -c * 8.0)   # t₋½ / s_sub = 8 en los tres
+    tau = np.arange(-30.0, 31.0, 3.0)
+    assert E.match_epoch(tau, -9.0, -20.0) == -9.0            # ya hay ≥ 2 d entre ambos
+    assert E.match_epoch(tau, -9.0, -10.0) == -6.0            # se corre a la 1.ª época ≥ τ_exp + 2
+
+
+def test_rise_max_caps_explosion_epoch():
+    tau = np.arange(-60.0, 31.0, 1.0)
+    lbol = _rise_lnu(tau, t0=-50.0)[0]          # subida muy larga: explosión en −50
+    _, te_free, ok_free = E.rise_params(tau, lbol, n=2.0, frac=0.3)
+    assert ok_free and te_free < -40
+    tau_m, te, ok = E.rise_params(tau, lbol, n=2.0, frac=0.3, tmax=20.0)
+    assert tau_m >= -18.0
+    assert (not ok and np.isnan(te)) or te >= -20.0
+
+
+def test_rise_fallback_when_slope_not_positive():
+    tau = np.arange(-30.0, 31.0, 3.0)
+    lbol = np.where(tau <= 0, 1.0, np.exp(-tau / 20.0))   # plana antes del máximo
+    tau_m, tau_exp, ok = E.rise_params(tau, lbol)
+    assert not ok and np.isnan(tau_exp)
+
+
+def test_main_rise_none_matches_old_and_powerlaw_starts_at_zero(tmp_path):
+    import json
+    tau = np.arange(-30.0, 31.0, 3.0)
+    wave = np.geomspace(3300, 8800, 4)
+    H = np.vstack([np.tile(_rise_lnu(tau)[0] + 0.15, wave.size), np.ones(wave.size * tau.size)])
+    run = tmp_path / "run"
+    run.mkdir()
+    np.savez(run / "nmf.npz", W=np.array([[1.0, 0.0], [2.0, 0.0]]), H=H, V=np.zeros((2, H.shape[1])),
+             weights=np.ones((2, H.shape[1])), obj_weight=np.ones(2), sns=np.array(["a", "b"]),
+             good=np.ones(H.shape[1], bool), t_grid=tau, wave=wave,
+             stretch=np.array([[1.0, 1.0], [1.5, 1.0]]), groups=np.array(["x", "x"]),
+             chi2_obj=np.ones(2))
+    (run / "summary.json").write_text(json.dumps({"k": 2, "a": 0.01, "variant": "bolstretch2"}))
+    for mode in ("none", "powerlaw"):
+        E.main(["--run", str(run), "--extend", "none", "--rise", mode, "--out", str(tmp_path / mode),
+                "--dlam", "100"])
+    d0 = tmp_path / "none" / "NON1ASED.ALCES_NMF_IcBL"
+    d1 = tmp_path / "powerlaw" / "NON1ASED.ALCES_NMF_IcBL"
+    ph0, lam0, f0 = E.read_sed(str(d0 / "nmf_b.SED.gz"))
+    m = E.load_run(str(run))
+    ph_ref, f_ref = E.sed_object(E.reconstruct(m, 1), wave, tau, 1.5, 1.0, lam0)
+    assert np.allclose(ph0, ph_ref, atol=1e-3) and np.allclose(f0, f_ref, rtol=1e-4)
+    assert f0[0].max() > 0                                   # sin subida: flujo en la 1.ª fase
+    ph1, _, f1 = E.read_sed(str(d1 / "nmf_b.SED.gz"))
+    assert np.all(f1[0] == 0) and np.all(np.diff(ph1) > 0)
+    p = __import__("pandas").read_csv(d1 / "params.csv")
+    assert {"tau_m", "tau_exp", "t_exp_phys", "rise_fallback"} <= set(p.columns)
+    assert np.allclose(p["t_exp_phys"], p["tau_exp"] * p["s_rise"], rtol=1e-3)  # csv con %.5g
+    assert np.all(p["t_exp_phys"] >= -25.0 - 1e-6)                       # --rise-max por defecto
+    inc = (tmp_path / "powerlaw" / "SIMGEN_INCLUDE_ALCES_NMF_IcBL.INPUT").read_text()
+    t0 = float([ln for ln in inc.splitlines() if ln.startswith("GENRANGE_TREST")][0].split()[1])
+    assert t0 < ph1[0]
+
+
 def test_v19_placeholder_is_missing_not_zero(tmp_path):
     # Como en V19: flujo 1e-12 sobre 10250 Å. La forma debe seguir con el último valor válido.
     lv = np.arange(1600.0, 11001.0, 5.0)

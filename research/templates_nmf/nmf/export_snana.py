@@ -159,10 +159,114 @@ def _interp_rows(x, xp, fp):
     return fp[i] * (1 - f)[:, None] + fp[i + 1] * f[:, None]
 
 
+# ------------------------------------------------------------------------------------ subida
+# Subida física (2026-11-27). Problema: en τ = −30 la reconstrucción W·H todavía tiene flujo (en 48
+# de 100 objetos, mediana 16% del máximo), porque ahí hay pocos objetos con datos, el NMF no tiene
+# un prior de "sin luz antes de la explosión" y las alertas de ZTF no traen no-detecciones. SNANA
+# empieza la curva en la primera fase del SED, así que la curva simulada saltaba de 0 a ese flujo.
+# Arreglo (opción A, en el exportador): antes de una época τ_m bien respaldada se reemplaza el
+# template por una ley de potencia que vale 0 en la explosión τ_exp:
+#     L_ν(λ, τ) = L_ν(λ, τ_m) · ((τ − τ_exp) / (τ_m − τ_exp))^n   (τ_exp < τ < τ_m),  0 si τ ≤ τ_exp.
+# - τ_m: desde el máximo de la curva pseudo-bolométrica del template (Σ L_ν ν Δlnλ, como
+#   `peak.bol_curve`) hacia atrás, la primera época de la grilla tal que la curva sube
+#   monótonamente desde ella hasta el máximo y su flujo es ≥ `frac` del máximo. τ_m ≤ 0.
+# - τ_exp: la ley de potencia tiene en τ_m el mismo valor y la misma pendiente logarítmica que el
+#   template: d ln L/dτ = n / (τ_m − τ_exp) ⇒ τ_exp = τ_m − n / (d ln L_bol/dτ)(τ_m), con la
+#   derivada por diferencia hacia adelante en la grilla. Si la pendiente es ≤ 0 o τ_m − τ_exp cae
+#   fuera de `DT_RISE_OK`, se usa la mediana de τ_m − τ_exp de los objetos válidos.
+# - Tope físico (2026-11-28): la explosión no puede quedar más de `--rise-max` días físicos antes
+#   del máximo (25 d por defecto; Ic-BL bien muestreadas suben en ~10–20 d). En τ el tope es
+#   `tmax` = rise_max / s_sub: τ_m se corre hacia el máximo si queda antes de −tmax + 2 d, una
+#   pendiente que da τ_exp < −tmax se trata como inválida, y el fallback se recorta a −tmax.
+# - Aproximación: la forma espectral de la subida es la de τ_m (solo cambia la escala); el color de
+#   la subida temprana no está en los datos de todos modos.
+DT_RISE_OK = (2.0, 40.0)   # rango aceptado de τ_m − τ_exp [d en τ]
+
+
+def bol_tau(lnu, wave):
+    """Curva pseudo-bolométrica del template en la grilla τ (misma fórmula que `peak.bol_curve`)."""
+    return peakmod.bol_curve(lnu, np.zeros_like(lnu), wave)[0]
+
+
+def rise_params(tau, lbol, n=2.0, frac=0.3, tmax=np.inf):
+    """(τ_m, τ_exp, válido). τ_exp = NaN y válido = False si la pendiente no sirve o si da
+    τ_exp < −`tmax` (tope de la duración de la subida, en unidades de τ)."""
+    tau, lbol = np.asarray(tau, float), np.asarray(lbol, float)
+    neg = np.flatnonzero(tau <= 0)
+    ipk = int(neg[np.argmax(lbol[neg])]) if neg.size else 0
+    im = ipk
+    top = lbol[ipk]
+    while im > 0 and lbol[im - 1] < lbol[im] and lbol[im - 1] >= frac * top:
+        im -= 1
+    while im < ipk and tau[im] < -tmax + DT_RISE_OK[0]:
+        im += 1
+    tau_m = float(tau[im])
+    if im + 1 >= tau.size or lbol[im] <= 0 or lbol[im + 1] <= 0:
+        return tau_m, np.nan, False
+    slope = (np.log(lbol[im + 1]) - np.log(lbol[im])) / (tau[im + 1] - tau[im])
+    if not np.isfinite(slope) or slope <= 0:
+        return tau_m, np.nan, False
+    dt = n / slope
+    if not (DT_RISE_OK[0] <= dt <= min(DT_RISE_OK[1], tau_m + tmax)):
+        return tau_m, np.nan, False
+    return tau_m, tau_m - dt, True
+
+
+EXPLOSION_OK = ("fit", "taddia19", "cota")
+
+
+def explosion_taus(path, m, c=None):
+    """Fecha de explosión medida en unidades de τ (2026-12-02).
+
+    `path` es `explosion.csv` de `assemble/explosion_epochs.py` (t_rise_rest: días en reposo desde
+    la explosión hasta el máximo pseudo-bolométrico de la misma corrida). Antes del máximo la fase
+    física es τ · s_sub, así que τ_exp = −t_rise / s_sub. Sin fecha, τ_exp = −c · t₋½,ref, con
+    c = mediana de t_rise / t₋½ de los objetos con ambas cosas y t₋½,ref = mediana de t₋½ / s_sub
+    (el ancho de subida de referencia de la corrida).
+    Devuelve ({sn: (τ_exp, método)}, c, τ_exp sin fecha)."""
+    ex = pd.read_csv(path).set_index("sn")
+    s_r = {str(sn): float(st[0]) for sn, st in zip(m["sns"], m["stretch"])}
+    ok = ex[ex["method"].isin(EXPLOSION_OK) & (ex["t_rise_rest"] > 0)]
+    both = ok[np.isfinite(ok["t_rise_half"])]
+    if c is None:
+        c = float((both["t_rise_rest"] / both["t_rise_half"]).median())
+    half = ex[np.isfinite(ex["t_rise_half"])]
+    ref = float(np.median([h / s_r[sn] for sn, h in half["t_rise_half"].items() if sn in s_r]))
+    measured = {sn: (-float(r.t_rise_rest) / s_r[sn], r.method) for sn, r in ok.iterrows()
+                if sn in s_r}
+    return measured, c, -c * ref
+
+
+def match_epoch(tau, tau_m, tau_exp, gap=DT_RISE_OK[0]):
+    """τ_m de empalme al menos `gap` d (en τ) después de τ_exp: si la explosión medida cae justo
+    antes de τ_m, se empalma en la primera época de la grilla ≥ τ_exp + gap (y ≤ 0)."""
+    if tau_m >= tau_exp + gap:
+        return tau_m
+    later = tau[(tau >= tau_exp + gap) & (tau <= 0)]
+    return float(later[0]) if later.size else float(tau[np.argmin(np.abs(tau))])
+
+
+def apply_rise(lnu, tau, tau_m, tau_exp, n=2.0, step=0.5, pre=3.0):
+    """(τ nueva, L_ν nueva): épocas originales desde τ_m, más una subida fina (paso `step`) desde
+    τ_exp, y dos épocas de flujo 0 (τ_exp − `pre` y τ_exp)."""
+    tau = np.asarray(tau, float)
+    im = int(np.argmin(np.abs(tau - tau_m)))
+    keep = tau >= tau[im] - 1e-9
+    fine = np.arange(tau_exp + step, tau[im] - 1e-6, step)
+    t_new = np.concatenate([[tau_exp - pre, tau_exp], fine, tau[keep]])
+    x = np.clip((t_new - tau_exp) / (tau[im] - tau_exp), 0.0, None)
+    scale = np.where(t_new <= tau_exp, 0.0, x ** n)
+    rise = lnu[:, [im]] * scale[None, :]
+    out = np.where((t_new < tau[im] - 1e-9)[None, :], rise, 0.0)
+    out[:, -keep.sum():] = lnu[:, keep]
+    return t_new, out
+
+
 # ------------------------------------------------------------------------------------ SED
 def sed_object(lnu, wave, tau, s_r, s_d, lam, extend=None):
     """(fase física, F_λ a 10 pc en `lam`). `lnu` en (wave, τ); `extend(phases)` devuelve la
-    forma fuera de [wave[0], wave[-1]] (ver `V19Shape`); sin `extend`, flujo 0 fuera."""
+    forma fuera de [wave[0], wave[-1]] (ver `V19Shape`); sin `extend`, flujo 0 fuera.
+    Las épocas con L_ν = 0 en todas las λ (antes de la explosión) quedan en 0 exacto."""
     phase = peakmod.stretch_time(tau, s_r, s_d)
     floor = 1e-6 * float(np.nanmax(lnu))
     ll = np.log(np.clip(lnu, floor, None))                           # (n_w, n_t)
@@ -175,6 +279,7 @@ def sed_object(lnu, wave, tau, s_r, s_d, lam, extend=None):
         blue, red = lam < wave[0], lam > wave[-1]
         out[:, blue] = np.exp(ll[0])[:, None] * shape[:, blue]
         out[:, red] = np.exp(ll[-1])[:, None] * shape[:, red]
+    out[~(np.asarray(lnu) > 0).any(axis=0)] = 0.0
     flam = out * C_AA / lam[None, :] ** 2 / FOUR_PI_D2
     return phase, flam
 
@@ -237,6 +342,20 @@ def main(argv=None):
     ap.add_argument("--dlam", type=float, default=10.0)
     ap.add_argument("--extend", choices=["v19", "none"], default="v19")
     ap.add_argument("--v19-dir", default=V19_DIR)
+    ap.add_argument("--rise", choices=["powerlaw", "none"], default="powerlaw",
+                    help="powerlaw: subida (τ − τ_exp)^n pegada al template en τ_m (2026-11-27)")
+    ap.add_argument("--rise-n", type=float, default=2.0)
+    ap.add_argument("--rise-match", type=float, default=0.3,
+                    help="τ_m: primera época con flujo ≥ esta fracción del máximo en la subida "
+                         "monótona del pseudo-bolométrico")
+    ap.add_argument("--rise-max", type=float, default=25.0,
+                    help="máximo de días físicos entre la explosión y el máximo (2026-11-28)")
+    ap.add_argument("--explosion", default=None,
+                    help="explosion.csv de assemble/explosion_epochs.py: τ_exp medido por objeto "
+                         "(−t_rise / s_sub) y, sin fecha, τ_exp = −c · t₋½ de referencia "
+                         "(2026-12-02); reemplaza la regla de la pendiente")
+    ap.add_argument("--rise-c", type=float, default=None,
+                    help="c = t_rise / t₋½ (por defecto, la mediana de --explosion)")
     ap.add_argument("--path-in-include", default=None,
                     help="PATH_NON1ASED del include (por defecto, el directorio de salida)")
     ap.add_argument("--out", default=os.path.join(HERE, "out", "snana"))
@@ -257,9 +376,33 @@ def main(argv=None):
     rev = _git_rev()
     rows, lines, listing = [], [], []
     wgt = 1.0 / len(m["sns"])
+    lnus = [reconstruct(m, i) for i in range(len(m["sns"]))]
+    tmaxs = [args.rise_max / float(m["stretch"][i][0]) for i in range(len(lnus))]
+    rise = [rise_params(tau, bol_tau(l, wave), args.rise_n, args.rise_match, tm)
+            for l, tm in zip(lnus, tmaxs)]
+    ok_dt = [tm - te for tm, te, ok in rise if ok]
+    dt_med = float(np.median(ok_dt)) if ok_dt else 15.0
+    measured, c_rise, tau_exp_calib = {}, np.nan, np.nan
+    if args.explosion:
+        measured, c_rise, tau_exp_calib = explosion_taus(args.explosion, m, args.rise_c)
+    phase0 = []
     for i, sn in enumerate(m["sns"]):
         s_r, s_d = (float(x) for x in m["stretch"][i])
-        phase, flam = sed_object(reconstruct(m, i), wave, tau, s_r, s_d, lam, extend)
+        lnu, tau_i = lnus[i], tau
+        tau_m, tau_exp, ok = rise[i]
+        source = "pendiente" if ok else "mediana"
+        if args.rise == "powerlaw":
+            if args.explosion:
+                tau_exp, source = measured.get(sn, (tau_exp_calib, "c_calib"))
+                tau_exp = min(tau_exp, -3.0)
+                tau_m = match_epoch(tau, tau_m, tau_exp)
+                ok = source != "c_calib"
+            elif not ok:
+                tau_exp = max(tau_m - dt_med, -tmaxs[i])
+                tau_exp = min(tau_exp, tau_m - DT_RISE_OK[0])
+            tau_i, lnu = apply_rise(lnu, tau, tau_m, tau_exp, args.rise_n)
+        phase, flam = sed_object(lnu, wave, tau_i, s_r, s_d, lam, extend)
+        phase0.append(float(phase[0]))
         fn = f"nmf_{sn}.SED"
         write_sed(os.path.join(d, fn + ".gz"), phase, lam, flam,
                   [f"{fn}: reconstruccion NMF (k = {s['k']}) de {sn}; F_lambda [erg/s/cm2/A] a 10 pc",
@@ -276,6 +419,10 @@ def main(argv=None):
                      "M4400_peak": float(mB.min()), "M5500_peak": float(mV[j]),
                      "M6400_peak": float(mR.min()), "phase_M5500_peak": float(phase[j]),
                      "c4400_6400_at_peak": float(mB[j] - mR[j]),
+                     **({"tau_m": tau_m, "tau_exp": float(tau_exp),
+                         "t_exp_phys": float(peakmod.stretch_time(tau_exp, s_r, s_d)),
+                         "rise_fallback": not ok, "rise_source": source}
+                        if args.rise == "powerlaw" else {}),
                      **{f"W{c + 1}": float(w) for c, w in enumerate(m["W"][i])}})
     with open(os.path.join(d, "NON1A.LIST"), "w", encoding="utf-8") as f:
         f.write(f"# {args.name}: template NMF de Ic-BL (ALCeS); ver DOCUMENTATION.README\n")
@@ -284,7 +431,21 @@ def main(argv=None):
     params.to_csv(os.path.join(d, "params.csv"), index=False, float_format="%.5g")
     np.savez_compressed(os.path.join(d, "components.npz"), H=m["H"], W=m["W"], sns=m["sns"],
                         wave=wave, tau=tau, stretch=m["stretch"])
-    trest0 = float(np.floor(tau[0] * params["s_rise"].max()))
+    trest0 = float(np.floor(min(phase0))) - 1.0
+    rise_txt = (f"subida en ley de potencia (n = {args.rise_n:g}) desde la explosion, empalmada "
+                f"en tau_m (flujo >= {args.rise_match:g} del maximo); {int((~params['rise_fallback']).sum())}"
+                f" con tau_exp de la pendiente, el resto con la mediana (tau_m - tau_exp = {dt_med:.1f} d); "
+                f"explosion a lo sumo {args.rise_max:g} d fisicos antes del maximo"
+                if args.rise == "powerlaw" else "sin subida agregada (empieza en tau = "
+                f"{tau[0]:g} con el flujo del template)")
+    if args.rise == "powerlaw" and args.explosion:
+        cnt = params["rise_source"].value_counts().to_dict()
+        rise_txt = (f"subida en ley de potencia (n = {args.rise_n:g}) desde la explosion, empalmada "
+                    f"en tau_m (flujo >= {args.rise_match:g} del maximo). Explosion medida en "
+                    f"{len(params) - cnt.get('c_calib', 0)} objetos ({cnt}): ajuste a la subida "
+                    f"con ATLAS forzado y alertas/no detecciones de ALeRCE (ZTF) o Taddia+19 "
+                    f"(PTF); sin fecha: tau_exp = -c t_half_ref = {tau_exp_calib:.1f} "
+                    f"(c = t_rise / t_half = {c_rise:.2f}, mediana de la muestra)")
     ext_txt = ("forma media de las Ic-BL de V19 empalmada en el borde (provisorio)" if extend
                else "sin flujo")
     with open(os.path.join(d, "DOCUMENTATION.README"), "w", encoding="utf-8") as f:
@@ -296,6 +457,7 @@ def main(argv=None):
   - Un SED por objeto de entrenamiento ({len(m['sns'])}): reconstruccion W_i H del NMF
     (k = {s['k']}, alpha = {s['a']}, variante {s['variant']}, caso {args.case}) en tau entre
     {tau[0]:g} y {tau[-1]:g} d, vuelta al tiempo fisico con los estiramientos del objeto.
+  - Antes del maximo: {rise_txt}.
   - F_lambda en erg/s/cm2/A a 10 pc; fase en reposo desde el maximo pseudo-bolometrico.
   - Corregido por la Via Lactea; NO corregido por el host (no sumar extincion del host).
   - lambda del template: {wave[0]:.0f}-{wave[-1]:.0f} A; fuera de ese rango: {ext_txt}.
@@ -312,8 +474,15 @@ DOCUMENTATION_END:
                               path=args.path_in_include or d, trest0=trest0, trest1=300.0,
                               lines="\n".join(lines)))
     print(f"{len(m['sns'])} SED en {d}; include {include}")
-    print(params[["M4400_peak", "M5500_peak", "M6400_peak", "c4400_6400_at_peak", "s_rise",
-                  "s_dec"]].describe().round(2).to_string())
+    cols = ["M4400_peak", "M5500_peak", "M6400_peak", "c4400_6400_at_peak", "s_rise", "s_dec"]
+    if args.rise == "powerlaw":
+        cols += ["tau_m", "tau_exp", "t_exp_phys"]
+        print(f"subida: {int(params['rise_fallback'].sum())} con fallback "
+              f"(tau_m - tau_exp mediana {dt_med:.2f} d); GENRANGE_TREST desde {trest0:g}")
+        if args.explosion:
+            print(f"explosión: {params['rise_source'].value_counts().to_dict()}; c = {c_rise:.2f}, "
+                  f"tau_exp sin fecha = {tau_exp_calib:.2f}")
+    print(params[cols].describe(percentiles=[0.16, 0.5, 0.84]).round(2).to_string())
     return 0
 
 
