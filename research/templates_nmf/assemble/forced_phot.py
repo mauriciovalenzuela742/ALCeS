@@ -42,6 +42,7 @@ import io
 import json
 import math
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -69,6 +70,7 @@ BASE_BEFORE = 30.0   # épocas de línea base: más de 30 d antes de la primera 
 BASE_AFTER = 400.0   # ... o más de 400 d después (Ic-BL ya bajo el límite)
 MIN_BASE = 10
 ATLAS_MAX_CHI = 3.0
+ATLAS_RETRIES = 8    # reintentos ante cortes de red o errores 5xx
 UJY_ZP = 23.9
 
 
@@ -143,13 +145,20 @@ def process_ztf(t, t_first_mjd):
 def submit_ztf(sample, email, userpass, max_jobs=100):
     auth = base64.b64encode(f"{ZTF_AUTH[0]}:{ZTF_AUTH[1]}".encode()).decode()
     done = []
+    sample = sample[np.isfinite(sample["first_det_mjd"])]   # sin fecha no hay rango de jd
     for s in sample.head(max_jobs).itertuples():
         jd0 = s.first_det_mjd + 2400000.5
         url = ztf_request_url(s.ra, s.dec, jd0 - PRE_DAYS, jd0 + POST_DAYS, email, userpass)
         req = urllib.request.Request(url, headers={"Authorization": f"Basic {auth}"})
-        with urllib.request.urlopen(req, timeout=120) as f:
-            ok = f.status == 200
-        done.append({"sn": s.sn, "submitted": ok, "time": time.strftime("%Y-%m-%dT%H:%M:%S")})
+        try:
+            with urllib.request.urlopen(req, timeout=120) as f:
+                ok, txt = f.status == 200, f.read().decode("utf-8", "replace")
+        except urllib.error.URLError as e:
+            ok, txt = False, f"{type(e).__name__}: {e}"
+        # Respuesta del servicio sin HTML (sin la URL del pedido, que lleva la clave).
+        msg = " ".join(re.sub(r"<[^>]+>", " ", txt).split())[:300].replace(userpass, "***")
+        done.append({"sn": s.sn, "submitted": ok, "response": msg,
+                     "time": time.strftime("%Y-%m-%dT%H:%M:%S")})
         time.sleep(1.0)
     return pd.DataFrame(done)
 
@@ -160,6 +169,7 @@ def _atlas(method, url, token=None, data=None):
     if token:
         headers["Authorization"] = f"Token {token}"
     body = urllib.parse.urlencode(data).encode() if data else None
+    fails = 0
     while True:
         req = urllib.request.Request(url, data=body, headers=headers, method=method)
         try:
@@ -170,7 +180,19 @@ def _atlas(method, url, token=None, data=None):
             if e.code == 429:
                 time.sleep(int(e.headers.get("Retry-After", 10)))
                 continue
+            if e.code >= 500 and fails < ATLAS_RETRIES:
+                fails += 1
+                time.sleep(30 * fails)
+                continue
             raise
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+            # Cortes de red (p. ej. WinError 10060, 2026-11-29): reintentar con espera creciente.
+            if fails >= ATLAS_RETRIES:
+                raise
+            fails += 1
+            print(f"  ATLAS: {type(e).__name__} ({e}); reintento {fails}/{ATLAS_RETRIES}",
+                  flush=True)
+            time.sleep(30 * fails)
 
 
 def atlas_token(user, password):
@@ -271,8 +293,13 @@ def main(argv=None):
             path = os.path.join(d, f"{s.sn}.txt")
             if os.path.exists(path):
                 continue
-            txt = atlas_fetch(token, s.ra, s.dec, s.first_det_mjd - PRE_DAYS,
-                              s.first_det_mjd + POST_DAYS)
+            try:
+                txt = atlas_fetch(token, s.ra, s.dec, s.first_det_mjd - PRE_DAYS,
+                                  s.first_det_mjd + POST_DAYS)
+            except (urllib.error.URLError, TimeoutError, ConnectionError, ValueError) as e:
+                print(f"ATLAS {s.sn}: falló ({type(e).__name__}: {e}); sigo con el resto",
+                      flush=True)
+                continue
             with open(path, "w", encoding="utf-8") as f:
                 f.write(txt)
             print(f"ATLAS {s.sn}: {max(txt.count(chr(10)) - 1, 0)} épocas", flush=True)
