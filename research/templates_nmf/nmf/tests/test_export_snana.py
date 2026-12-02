@@ -98,6 +98,24 @@ def test_tau_exp_from_slope_of_power_law():
     assert abs(tau_exp - (-15.0)) < 1.0
 
 
+def test_vmax_weights():
+    # Dentro de un survey, 1 mag más débil = volumen 10^0.6 menor (euclídeo a z chico) = más peso.
+    M = np.array([-19.0, -18.0, -19.0, -19.0])
+    s = np.array(["ZTF", "ZTF", "PTF", "PTF"])
+    w, v = E.vmax_weights(M, s, {"ZTF": 15.0, "PTF": 15.0}, wcap=100.0)
+    assert np.isclose(w.sum(), 1.0)
+    assert np.isclose(w[s == "ZTF"].sum(), 0.5) and np.isclose(w[s == "PTF"].sum(), 0.5)
+    assert np.isclose(v[0] / v[1], 10 ** 0.6, rtol=0.02)
+    assert np.isclose(w[1] / w[0], 10 ** 0.6, rtol=0.02)
+    # tope: con wcap = 1 el peso mayor se recorta a la mediana del survey y el contraste baja
+    w1, _ = E.vmax_weights(M, s, {"ZTF": 15.0, "PTF": 15.0}, wcap=1.0)
+    assert 1.0 < w1[1] / w1[0] < w[1] / w[0]
+    import pytest
+    with pytest.raises(ValueError):
+        E.vmax_weights(M, s, {"ZTF": 15.0})
+    assert E.weighted_median([1, 2, 3], [0.1, 0.1, 0.8]) == 3
+
+
 def test_explosion_taus_and_match_epoch(tmp_path):
     import pandas as pd
     pd.DataFrame({"sn": ["a", "b", "c"], "method": ["fit", "taddia19", "sin_datos"],

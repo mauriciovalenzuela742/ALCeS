@@ -46,6 +46,7 @@ MIN_POINTS = 10          # puntos por objeto para ajustar el GP
 MIN_CELLS = 30           # píxeles con peso por objeto
 MIN_OBJ = 8              # objetos con peso por píxel
 SESN_TYPES = ["IIb", "Ib", "Ic", "Ic-BL"]
+FORCED_WINDOW = (-30.0, 200.0)   # días (observador) desde la primera detección, como las alertas
 
 
 # ------------------------------------------------------------------------------------ datos
@@ -63,7 +64,7 @@ def _phot(path, survey, sample_name, extra=None):
     return d[cols + [c for c in ("type",) if c in d]]
 
 
-def load_class(cls, case, exclude=()):
+def load_class(cls, case, exclude=(), use_forced=True):
     """Tabla larga de puntos (fotometría y, en el caso A, sintética) de una clase."""
     if cls == "snii":
         ph = _phot(os.path.join(OUT, "csp_snii", "photometry.csv"), "CSP", "csp_snii",
@@ -86,11 +87,20 @@ def load_class(cls, case, exclude=()):
         # las Ic-BL de CSP-I y CfA. No hay SN en común: CSP/CfA son anteriores a 2010 y ZTF, de 2018.
         ztf = _phot(os.path.join(OUT, "ztf_icbl", "photometry.csv"), "ZTF", "ztf_icbl")
         forced = os.path.join(OUT, "ztf_icbl", "photometry_forced.csv")
-        if os.path.exists(forced):
-            # Fotometría forzada (ZTF FPS + ATLAS, `forced_phot.py`) donde la haya; las
-            # detecciones de alertas solo para las SN sin ella.
-            fp = _phot(forced, "ZTF+ATLAS", "ztf_icbl")
-            ztf = pd.concat([fp, ztf[~ztf["sn"].isin(fp["sn"])]], ignore_index=True)
+        if os.path.exists(forced) and use_forced:
+            # Fotometría forzada (ATLAS c/o y, cuando llegue, ZTF FPS g/r; `forced_phot.py`).
+            # Por (SN, banda): la forzada reemplaza a las alertas solo en las bandas que tiene, así
+            # que hoy ATLAS se suma a g/r de alertas (2026-12-02; antes reemplazaba la SN entera).
+            # Misma ventana que las alertas (`build_ztf_icbl.py`), desde la primera detección:
+            # sin ella entraban ~600 d de línea base y t0 = mediana(MJD) se corría.
+            fp = _phot(forced, "ZTF", "ztf_icbl")
+            first = pd.read_csv(os.path.join(OUT, "ztf_icbl", "sample.csv"),
+                                dtype={"sn": str}).set_index("sn")["first_det_mjd"]
+            dt = fp["mjd"] - fp["sn"].map(first)
+            fp = fp[(dt >= FORCED_WINDOW[0]) & (dt <= FORCED_WINDOW[1])]
+            have = set(zip(fp["sn"], fp["band"]))
+            keep = [(s, b) not in have for s, b in zip(ztf["sn"], ztf["band"])]
+            ztf = pd.concat([fp, ztf[keep]], ignore_index=True)
         csp = _phot(os.path.join(OUT, "csp_sesn", "photometry.csv"), "CSP", "csp_sesn")
         cfa = _phot(os.path.join(OUT, "cfa_sesn", "photometry.csv"), "CfA", "cfa_sesn")
         cfa = cfa[~cfa["sn"].isin(csp["sn"])]
@@ -199,7 +209,8 @@ def aligned(obj, variant, grid, args):
         rows_ok, shift = np.ones(wave.size, bool), float(tp)
     t_phys = peakmod.stretch_time(t_grid, s_r, s_d)
     mean, var = gpgrid.predict_image(obj, t_phys, wave, shift)
-    mask = gpgrid.support_mask(obj.t, obj.lnw, t_phys, lnw, lt, ll, args.radius, shift)
+    mask = gpgrid.support_mask(obj.t, obj.lnw, t_phys, lnw, lt, ll, args.radius, shift,
+                               getattr(args, "max_dlnw", None))
     mask &= rows_ok[:, None]
     # Píxeles correlacionados: con dos estiramientos el paso en t físico cambia en el máximo; se
     # usa la media geométrica (aproximación; solo escala los pesos de todo el objeto).
@@ -440,6 +451,10 @@ def main(argv=None):
     ap.add_argument("--wave-max", type=float, default=8800.0)
     ap.add_argument("--n-wave", type=int, default=20)
     ap.add_argument("--radius", type=float, default=1.0)
+    ap.add_argument("--max-dlnw", type=float, default=None,
+                    help="máscara de soporte: solo datos a <= esto en ln λ de la fila (2026-12-02)")
+    ap.add_argument("--no-forced", action="store_true",
+                    help="no usar photometry_forced.csv (solo alertas en ZTF), como hasta 2026-12-01")
     ap.add_argument("--normalize", choices=["none", "peak"], default="none")
     ap.add_argument("--kmax", type=int, default=6)
     ap.add_argument("--folds", type=int, default=5)
@@ -464,7 +479,7 @@ def main(argv=None):
         tables = []
         for case in args.cases:
             try:
-                ph = load_class(cls, case, args.exclude)
+                ph = load_class(cls, case, args.exclude, use_forced=not args.no_forced)
             except NotImplementedError as e:
                 print(f"{cls} caso {case}: omitido ({e})")
                 continue

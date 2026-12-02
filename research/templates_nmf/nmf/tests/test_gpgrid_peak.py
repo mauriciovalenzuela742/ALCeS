@@ -47,6 +47,17 @@ def test_support_mask_con_corrimiento_por_fila():
     assert m[:, 0].tolist() == [True, False]
 
 
+def test_support_mask_max_dlnw():
+    # Con llam = 0.44 (típico), 7000 Å está a 0.34 en ln λ de 5000 Å: dentro de una longitud de
+    # escala, pero fuera con max_dlnw = 0.15.
+    t_grid = np.array([0.0])
+    lnw_grid = np.log([5000.0, 5500.0, 7000.0])
+    args = ([0.0], [np.log(5000.0)], t_grid, lnw_grid)
+    assert gpgrid.support_mask(*args, lt=10.0, llam=0.44)[:, 0].tolist() == [True, True, True]
+    m = gpgrid.support_mask(*args, lt=10.0, llam=0.44, max_dlnw=0.15)
+    assert m[:, 0].tolist() == [True, True, False]
+
+
 def test_pixel_weights():
     var = np.array([[4.0, 4.0], [0.0, 1.0]])
     mask = np.array([[True, False], [True, True]])

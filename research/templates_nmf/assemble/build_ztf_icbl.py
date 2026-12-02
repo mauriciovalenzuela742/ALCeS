@@ -43,6 +43,7 @@ from mw_extinction import a_lambda  # noqa: E402
 API = "https://api.alerce.online/v2/lightcurve/lightcurve/{oid}"
 BANDS = {1: ("ztfg", 4746.5), 2: ("ztfr", 6366.4), 3: ("ztfi", 7829.0)}  # λ_eff (Å), SVO
 PARTS = os.path.join(HERE, "..", "catalog", "objects", "parts", "ztf_bts.csv")
+HOST_Z = os.path.join(HERE, "ztf_icbl_host_z.csv")
 
 
 def fetch_lc(oid, cache, refresh=False):
@@ -101,6 +102,11 @@ def main(argv=None):
     sample = pd.DataFrame({"sn": bts["sn_name"], "iau": bts["alt_names"],
                            "ra": bts["ra"].astype(float), "dec": bts["dec"].astype(float),
                            "z_helio": pd.to_numeric(bts["z"], errors="coerce"), "type": "Ic-BL"})
+    # z del host (NED) donde BTS da z de dos decimales (ajuste al espectro de la SN, error ~0.01):
+    # `check_host_z.py`, revisado a mano el 2026-12-02 (`ztf_icbl_host_z.csv`).
+    host = pd.read_csv(HOST_Z, dtype={"sn": str}).set_index("sn")["z_host"]
+    sample["z_source"] = np.where(sample["sn"].isin(host.index), "ned_host", "bts")
+    sample["z_helio"] = sample["sn"].map(host).fillna(sample["z_helio"])
     sample["ebv_mw"] = ebv_mw(sample, os.path.join(args.out, "ebv_mw_irsa.csv"))
 
     rows, fails = [], []

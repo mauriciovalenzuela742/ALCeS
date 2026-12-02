@@ -105,10 +105,15 @@ def fit_object(sn, mjd, band, lam_obs, flux, err, z, t0=None, maxb=MAXB, jitter=
                     dropped, flux, err, origin)
 
 
-def support_mask(t_data, lnw_data, t_grid, lnw_grid, lt, llam, radius=1.0, shift=0.0):
+def support_mask(t_data, lnw_data, t_grid, lnw_grid, lt, llam, radius=1.0, shift=0.0,
+                 max_dlnw=None):
     """Máscara (n_λ, n_t): True donde algún dato está a <= `radius` longitudes de escala.
     `shift` (escalar o uno por fila de λ) es el corrimiento de la grilla: el píxel (j, i) está en
-    t = t_grid[i] + shift[j]."""
+    t = t_grid[i] + shift[j].
+    `max_dlnw` (2026-12-02): además, solo cuentan los datos a <= `max_dlnw` en ln λ de la fila.
+    Con la longitud de escala en λ típica (0.44 en ln λ) el radio de una longitud de escala aceptaba
+    filas a un factor 1.55 en λ del dato más cercano, que son extrapolación del GP (prueba de
+    1600–11 000 Å); con `max_dlnw` ≈ 0.1–0.15 el NMF solo ve píxeles cerca de los datos en λ."""
     t_data, lnw_data = np.asarray(t_data, float), np.asarray(lnw_data, float)
     t_grid, lnw_grid = np.asarray(t_grid, float), np.asarray(lnw_grid, float)
     shift = np.broadcast_to(np.asarray(shift, float), lnw_grid.shape)
@@ -116,8 +121,12 @@ def support_mask(t_data, lnw_data, t_grid, lnw_grid, lt, llam, radius=1.0, shift
     if t_data.size == 0:
         return out
     for j, lw in enumerate(lnw_grid):
-        dl = ((lnw_data - lw) / llam) ** 2                          # (n_data,)
-        dt = ((t_grid[None, :] + shift[j] - t_data[:, None]) / lt) ** 2  # (n_data, n_t)
+        near = np.ones(lnw_data.size, bool) if max_dlnw is None else \
+            np.abs(lnw_data - lw) <= max_dlnw
+        if not near.any():
+            continue
+        dl = ((lnw_data[near] - lw) / llam) ** 2                    # (n_near,)
+        dt = ((t_grid[None, :] + shift[j] - t_data[near][:, None]) / lt) ** 2
         out[j] = (dt + dl[:, None]).min(axis=0) <= radius ** 2
     return out
 

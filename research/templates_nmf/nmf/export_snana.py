@@ -214,6 +214,58 @@ def rise_params(tau, lbol, n=2.0, frac=0.3, tmax=np.inf):
 
 EXPLOSION_OK = ("fit", "taddia19", "cota")
 
+# ------------------------------------------------------------------- función de luminosidad
+# La muestra está limitada en magnitud: a igual volumen sobran las Ic-BL brillantes. Con pesos
+# 1/V_max (Schmidt 1968) cada SED pesa como el inverso del volumen en que su survey lo habría
+# visto (2026-12-02). Límites en el máximo, aproximados: ZTF BTS clasifica todo lo que llega a
+# m ≤ 18.5 (Fremling+20, Perley+20); (i)PTF Ic-BL sin selección por galaxia, ~20.5 en R
+# (Taddia+19); CfA y CSP siguieron SN descubiertas mayormente por búsquedas de galaxias
+# cercanas, ~18. Sin corrección K (z ≲ 0.1) y con la magnitud en 6400 Å del SED (≈ r).
+MLIM_DEFAULT = "ZTF=18.5,PTF=20.5,CfA=18.0,CSP=18.0"
+H0, OM = 70.0, 0.315
+C_KMS = 299792.458
+
+
+def parse_mlim(text):
+    return {k.strip(): float(v) for k, v in (p.split("=") for p in text.split(",") if p.strip())}
+
+
+def _comoving_table(zmax=3.0, n=6000):
+    z = np.linspace(0, zmax, n)
+    ez = np.sqrt(OM * (1 + z) ** 3 + 1 - OM)
+    dc = np.concatenate([[0], np.cumsum(0.5 * (1 / ez[1:] + 1 / ez[:-1]) * np.diff(z))])
+    dc *= C_KMS / H0                                                   # Mpc
+    mu = 5 * np.log10(np.clip(dc * (1 + z), 1e-9, None)) + 25
+    return z, dc, mu
+
+
+def vmax_weights(M, surveys, mlim, wcap=10.0):
+    """(pesos que suman 1, V_max en Mpc³ por unidad de ángulo sólido). Dentro de cada survey
+    w ∝ 1/V_max con tope `wcap` × mediana; cada survey conserva su fracción de objetos."""
+    z, dc, mu = _comoving_table()
+    M = np.asarray(M, float)
+    surveys = np.asarray(surveys, object)
+    lim = np.array([mlim.get(str(s), np.nan) for s in surveys])
+    if np.isnan(lim).any():
+        missing = sorted({str(s) for s, l in zip(surveys, lim) if np.isnan(l)})
+        raise ValueError(f"sin magnitud límite para los surveys {missing}; agregarlos a --mlim")
+    dmax = np.interp(lim - M, mu[1:], dc[1:])                        # mu crece con z
+    vmax = dmax ** 3 / 3.0
+    w = np.zeros(M.size)
+    for s in np.unique(surveys):
+        sel = surveys == s
+        ws = 1.0 / vmax[sel]
+        ws = np.minimum(ws, wcap * np.median(ws))
+        w[sel] = ws / ws.sum() * sel.sum() / M.size
+    return w, vmax
+
+
+def weighted_median(x, w):
+    x, w = np.asarray(x, float), np.asarray(w, float)
+    o = np.argsort(x)
+    c = np.cumsum(w[o])
+    return float(x[o][np.searchsorted(c, 0.5 * c[-1])])
+
 
 def explosion_taus(path, m, c=None):
     """Fecha de explosión medida en unidades de τ (2026-12-02).
@@ -356,6 +408,12 @@ def main(argv=None):
                          "(2026-12-02); reemplaza la regla de la pendiente")
     ap.add_argument("--rise-c", type=float, default=None,
                     help="c = t_rise / t₋½ (por defecto, la mediana de --explosion)")
+    ap.add_argument("--lf", choices=["none", "vmax"], default="none",
+                    help="pesos de los SED: iguales (none) o 1/V_max por survey (2026-12-02)")
+    ap.add_argument("--mlim", default=MLIM_DEFAULT,
+                    help="magnitud límite en el máximo por survey, 'ZTF=18.5,PTF=20.5,...'")
+    ap.add_argument("--wcap", type=float, default=10.0,
+                    help="tope del peso 1/V_max: este múltiplo de la mediana del survey")
     ap.add_argument("--path-in-include", default=None,
                     help="PATH_NON1ASED del include (por defecto, el directorio de salida)")
     ap.add_argument("--out", default=os.path.join(HERE, "out", "snana"))
@@ -410,8 +468,6 @@ def main(argv=None):
                    f"s_caida {s_d:.3f}; {args.name}, commit {rev}"])
         idx = args.index0 + i
         listing.append(f"NON1A:  {idx}  Ic-BL  {fn}")
-        lines.append(f"NON1A:          {idx}  {wgt:.6f}    0.00      0.00    {args.sntype}  "
-                     f"## Ic-BL    {sn}")
         mB, mV, mR = (abs_mag(flam, lam, a) for a in (4400.0, 5500.0, 6400.0))
         j = int(np.argmin(mV))
         rows.append({"index": idx, "sn": sn, "group": m["groups"][i], "s_rise": s_r,
@@ -428,6 +484,20 @@ def main(argv=None):
         f.write(f"# {args.name}: template NMF de Ic-BL (ALCeS); ver DOCUMENTATION.README\n")
         f.write("\n".join(listing) + "\n")
     params = pd.DataFrame(rows)
+    params["weight"] = wgt
+    if args.lf == "vmax":
+        objs = pd.read_csv(os.path.join(os.path.dirname(os.path.abspath(args.run)), "objects.csv"),
+                           dtype={"sn": str}).drop_duplicates("sn").set_index("sn")
+        params["survey"] = params["sn"].map(objs["survey"])
+        params["weight"], params["vmax"] = vmax_weights(params["M6400_peak"], params["survey"],
+                                                        parse_mlim(args.mlim), args.wcap)
+        w = params["weight"].to_numpy()
+        print(f"pesos 1/V_max: N efectivo {1 / np.sum(w ** 2):.1f} de {len(w)}; M6400 mediana "
+              f"sin peso {params['M6400_peak'].median():.2f}, con peso "
+              f"{weighted_median(params['M6400_peak'], w):.2f}")
+    for r in params.itertuples():
+        lines.append(f"NON1A:          {r.index}  {r.weight:.6f}    0.00      0.00    "
+                     f"{args.sntype}  ## Ic-BL    {r.sn}")
     params.to_csv(os.path.join(d, "params.csv"), index=False, float_format="%.5g")
     np.savez_compressed(os.path.join(d, "components.npz"), H=m["H"], W=m["W"], sns=m["sns"],
                         wave=wave, tau=tau, stretch=m["stretch"])
@@ -448,6 +518,11 @@ def main(argv=None):
                     f"(c = t_rise / t_half = {c_rise:.2f}, mediana de la muestra)")
     ext_txt = ("forma media de las Ic-BL de V19 empalmada en el borde (provisorio)" if extend
                else "sin flujo")
+    lf_txt = ("Muestra limitada en magnitud: funcion de luminosidad sesgada a objetos brillantes "
+              "(pesos iguales)." if args.lf == "none" else
+              f"Pesos 1/V_max por survey (limites {args.mlim}, tope {args.wcap:g} x mediana) para "
+              f"corregir la seleccion en magnitud; N efectivo "
+              f"{1 / np.sum(params['weight'] ** 2):.0f} de {len(params)}.")
     with open(os.path.join(d, "DOCUMENTATION.README"), "w", encoding="utf-8") as f:
         f.write(f"""DOCUMENTATION:
   PURPOSE: template NMF de SN Ic-BL para simulacion (ALCeS, research/templates_nmf)
@@ -462,7 +537,7 @@ def main(argv=None):
   - Corregido por la Via Lactea; NO corregido por el host (no sumar extincion del host).
   - lambda del template: {wave[0]:.0f}-{wave[-1]:.0f} A; fuera de ese rango: {ext_txt}.
   - Dentro del rango el SED es suave (sin lineas): sirve para fotometria de banda ancha.
-  - Muestra limitada en magnitud: funcion de luminosidad sesgada a objetos brillantes.
+  - {lf_txt}
   - commit {rev}; salida de run_grid: {os.path.abspath(args.run)}
 DOCUMENTATION_END:
 """)
