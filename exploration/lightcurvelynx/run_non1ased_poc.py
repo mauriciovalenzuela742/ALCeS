@@ -59,7 +59,8 @@ from lightcurvelynx.survey_info import SurveyInfo
 
 from non1ased import load_non1ased_model
 from snana_params import (
-    build_dndz_powerlaw2_cdf, build_dndz_md14_cdf, build_dndz_tde_cdf, make_dndz_sampler,
+    build_dndz_powerlaw2_cdf, build_dndz_md14_cdf, build_dndz_ccs15_cdf, build_dndz_tde_cdf,
+    make_dndz_sampler,
     make_exp_av_sampler, make_exp_halfgauss_av_sampler, make_wv07_av_sampler,
     make_mwebv_ratio_scatter, make_wfd_ebv_lookup,
     SizeAwareFunctionNode, ClippedExtinctionEffect,
@@ -194,6 +195,16 @@ CLASS_CONFIGS = {
         sntype=62,
         host_av=dict(kind="wv07", av_range=(0.0, 3.0), rewgt_expav=0.5, r_v=3.1),
     ),
+    # Template NMF de Ic-BL (research/templates_nmf, corrida r4m): 114 SED,
+    # 1600-11000 A. Los SED ya traen la extincion del host (sin corregir) y
+    # el .INPUT no agrega ninguna, asi que no hay host_av.
+    "NMF-IcBL": dict(
+        non1ased_dir=SNANA_HOME / "run_SNANA/elastic/model_libs_updates/NON1ASED.ALCES_NMF_IcBL",
+        input_path=SNANA_HOME / "run_SNANA/elastic/model_config/SIMGEN_INCLUDE_ALCES_NMF_IcBL.INPUT",
+        genrange_redshift=(0.011, 1.5),
+        dndz=("ccs15", 0.011),
+        sntype=35,
+    ),
 }
 
 
@@ -219,6 +230,7 @@ GENRANGE_TREST_REAL = {
     "TDE": (-100.0, 500.0),
     "SLSN-I": (-100.0, 500.0),
     "KN-BULLA-BNS-M2COMP": (-100.0, 500.0),
+    "NMF-IcBL": (-54.0, 300.0),
 }
 HISTORICAL_TREST = (-30, 100)
 
@@ -265,6 +277,8 @@ def main(class_key: str, ngentot_override: int | None = None, seed_index: int = 
         z_grid, cdf = build_dndz_powerlaw2_cdf(segments=dndz_params, z_min=z_min, z_max=z_max)
     elif dndz_kind == "md14":
         z_grid, cdf = build_dndz_md14_cdf(rate0=dndz_params, z_min=z_min, z_max=z_max)
+    elif dndz_kind == "ccs15":
+        z_grid, cdf = build_dndz_ccs15_cdf(scale=dndz_params, z_min=z_min, z_max=z_max)
     elif dndz_kind == "tde":
         z_grid, cdf = build_dndz_tde_cdf(rate0=dndz_params, z_min=z_min, z_max=z_max)
     else:
