@@ -68,11 +68,80 @@ def load_run(run, k=None, n_iter=1000):
         wmed = float(np.median(raw[Wt > 0]))
         W, H, _ = wnmf.fit(z["V"], Wt, k, n_iter=n_iter, tol=1e-8, alpha=summary["a"] * wmed)
         summary = dict(summary, k=k, k_rule=summary["k"])
-    if not z["good"].all():
-        raise ValueError("el template tiene píxeles sin soporte; falta rellenarlos antes de exportar")
+    # Píxeles sin soporte (< MIN_OBJ objetos con datos cerca): desde 2026-12-02 se exportan
+    # rellenos (`fill_template`) y la máscara `good` queda registrada; antes se rechazaban.
     return {"W": W, "H": H, "sns": z["sns"].astype(str), "t_grid": z["t_grid"],
             "wave": z["wave"], "stretch": z["stretch"], "groups": z["groups"].astype(str),
-            "chi2_obj": z["chi2_obj"], "summary": summary}
+            "chi2_obj": z["chi2_obj"], "summary": summary,
+            "good": z["good"].reshape(z["wave"].size, z["t_grid"].size)}
+
+
+def fill_template(lnu, good, wave, logshape):
+    """L_ν con los píxeles sin soporte rellenos, por columna τ:
+    - entre dos filas medidas: interpolación de ln L_ν en ln λ;
+    - fuera de las filas medidas: ln L_ν(λ) = ln L_ν(λ_e) + S(λ) − S(λ_e), con λ_e la fila medida
+      más cercana y S = `logshape[:, i]` la forma espectral de referencia (ln F_ν) en esa columna.
+    Una columna sin ninguna fila medida queda igual (y se informa aparte)."""
+    out = lnu.copy()
+    lnw = np.log(wave)
+    floor = 1e-6 * float(np.nanmax(np.where(good, lnu, np.nan)))
+    for i in range(lnu.shape[1]):
+        g = np.flatnonzero(good[:, i])
+        if g.size == 0 or g.size == lnu.shape[0]:
+            continue
+        ll = np.log(np.clip(lnu[g, i], floor, None))
+        bad = np.flatnonzero(~good[:, i])
+        lo, hi = g[0], g[-1]
+        for j in bad:
+            if lo < j < hi:
+                out[j, i] = np.exp(np.interp(lnw[j], lnw[g], ll))
+            else:
+                e = lo if j < lo else hi
+                out[j, i] = np.exp(np.log(max(lnu[e, i], floor)) + logshape[j, i] - logshape[e, i])
+    return out
+
+
+class V19LogShape:
+    """ln F_ν(λ, fase) mediano de las Ic-BL de V19 en las λ `wave`, normalizado a 5500 Å, para
+    rellenar píxeles sin soporte (`fill_template`). Donde ningún SED de V19 tiene datos se continúa
+    con la razón del λ válido más cercano (F_ν plano respecto a él)."""
+
+    def __init__(self, v19_dir, wave, smooth_aa=100.0, edge_trim=150.0):
+        with open(os.path.join(v19_dir, "NON1A.LIST")) as f:
+            files = [ln.split()[3] for ln in f
+                     if ln.startswith("NON1A:") and ln.split()[2] == "Ic-BL"]
+        self.seds = []
+        for fn in files:
+            path = os.path.join(v19_dir, fn)
+            if not os.path.exists(path):
+                path += ".gz"
+            ph, lv, fl = read_sed(path)
+            step = float(np.median(np.diff(lv)))
+            fl = np.where(fl > 1e-8 * np.nanmax(fl), fl, np.nan)
+            for r in fl:
+                ok = np.flatnonzero(np.isfinite(r))
+                if ok.size:
+                    r[lv > lv[ok[-1]] - edge_trim] = np.nan
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)
+                lf = np.log(_smooth(fl, int(round(smooth_aa / step))) * lv ** 2 / C_AA)
+            g = np.array([np.interp(np.log(wave), np.log(lv), r) for r in lf])
+            ref = np.array([np.interp(np.log(5500.0), np.log(lv), r) for r in lf])
+            self.seds.append((ph, g - ref[:, None]))
+
+    def __call__(self, phases):
+        """(n_λ, n_fase)."""
+        out = [_interp_rows(np.clip(phases, ph[0], ph[-1]), ph, r) for ph, r in self.seds]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            med = np.nanmedian(np.array(out), axis=0)                     # (n_fase, n_λ)
+        for row in med:
+            ok = np.flatnonzero(np.isfinite(row))
+            if ok.size and ok.size < row.size:
+                idx = np.arange(row.size)
+                near = ok[np.argmin(np.abs(idx[:, None] - ok[None, :]), axis=1)]
+                row[:] = row[near]
+        return med.T
 
 
 def reconstruct(m, i):
@@ -389,7 +458,7 @@ def main(argv=None):
     ap.add_argument("--case", default="A")
     ap.add_argument("--sntype", type=int, default=35)
     ap.add_argument("--index0", type=int, default=INDEX0, help="índice NON1A del primer SED")
-    ap.add_argument("--lam-min", type=float, default=1700.0)
+    ap.add_argument("--lam-min", type=float, default=1600.0)
     ap.add_argument("--lam-max", type=float, default=11000.0)
     ap.add_argument("--dlam", type=float, default=10.0)
     ap.add_argument("--extend", choices=["v19", "none"], default="v19")
@@ -435,6 +504,18 @@ def main(argv=None):
     rows, lines, listing = [], [], []
     wgt = 1.0 / len(m["sns"])
     lnus = [reconstruct(m, i) for i in range(len(m["sns"]))]
+    good = m["good"]
+    if not good.all():
+        # Píxeles sin soporte: forma de V19 anclada en la fila medida más cercana (por objeto, con
+        # su fase física). La máscara va a components.npz y la cobertura por fila al README.
+        logshape = V19LogShape(args.v19_dir, wave)
+        for i in range(len(lnus)):
+            s_r, s_d = (float(x) for x in m["stretch"][i])
+            lnus[i] = fill_template(lnus[i], good, wave,
+                                    logshape(peakmod.stretch_time(tau, s_r, s_d)))
+        empty = int((~good.any(axis=0)).sum())
+        print(f"relleno: {int((~good).sum())} de {good.size} píxeles sin soporte; "
+              f"columnas τ sin ninguna fila medida: {empty}")
     tmaxs = [args.rise_max / float(m["stretch"][i][0]) for i in range(len(lnus))]
     rise = [rise_params(tau, bol_tau(l, wave), args.rise_n, args.rise_match, tm)
             for l, tm in zip(lnus, tmaxs)]
@@ -500,7 +581,15 @@ def main(argv=None):
                      f"{args.sntype}  ## Ic-BL    {r.sn}")
     params.to_csv(os.path.join(d, "params.csv"), index=False, float_format="%.5g")
     np.savez_compressed(os.path.join(d, "components.npz"), H=m["H"], W=m["W"], sns=m["sns"],
-                        wave=wave, tau=tau, stretch=m["stretch"])
+                        wave=wave, tau=tau, stretch=m["stretch"], good=m["good"])
+    frac = m["good"].mean(axis=1)
+    measured = wave[frac >= 0.5]
+    cov_txt = ("todos los pixeles con datos (>= MIN_OBJ objetos)" if m["good"].all() else
+               f"{100 * m['good'].mean():.0f}% de los pixeles con datos; filas con >= 50% medido: "
+               f"{measured.min():.0f}-{measured.max():.0f} A" if measured.size else "ninguna fila "
+               "con >= 50% medido") + ("" if m["good"].all() else
+                                        "; el resto relleno con la forma mediana de las Ic-BL de "
+                                        "V19 anclada en la fila medida mas cercana (fill_template)")
     trest0 = float(np.floor(min(phase0))) - 1.0
     rise_txt = (f"subida en ley de potencia (n = {args.rise_n:g}) desde la explosion, empalmada "
                 f"en tau_m (flujo >= {args.rise_match:g} del maximo); {int((~params['rise_fallback']).sum())}"
@@ -536,6 +625,7 @@ def main(argv=None):
   - F_lambda en erg/s/cm2/A a 10 pc; fase en reposo desde el maximo pseudo-bolometrico.
   - Corregido por la Via Lactea; NO corregido por el host (no sumar extincion del host).
   - lambda del template: {wave[0]:.0f}-{wave[-1]:.0f} A; fuera de ese rango: {ext_txt}.
+  - Cobertura con datos: {cov_txt}.
   - Dentro del rango el SED es suave (sin lineas): sirve para fotometria de banda ancha.
   - {lf_txt}
   - commit {rev}; salida de run_grid: {os.path.abspath(args.run)}

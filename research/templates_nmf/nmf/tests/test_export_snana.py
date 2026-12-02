@@ -98,6 +98,20 @@ def test_tau_exp_from_slope_of_power_law():
     assert abs(tau_exp - (-15.0)) < 1.0
 
 
+def test_fill_template():
+    wave = np.array([2000.0, 3000.0, 4000.0, 5000.0, 6000.0])
+    lnu = np.array([[9.0], [2.0], [9.0], [4.0], [9.0]])        # 9 = basura en píxeles sin soporte
+    good = np.array([[False], [True], [False], [True], [False]])
+    shape = np.log(np.array([[0.5], [1.0], [1.0], [1.0], [3.0]]))   # S(λ) de referencia
+    out = E.fill_template(lnu, good, wave, shape)
+    assert out[1, 0] == 2.0 and out[3, 0] == 4.0                    # medidos intactos
+    assert np.isclose(out[0, 0], 2.0 * 0.5)                         # azul: S(2000)/S(3000)
+    assert np.isclose(out[4, 0], 4.0 * 3.0)                         # rojo: S(6000)/S(5000)
+    lnw = np.log(wave)                                              # interior: ln L lineal en ln λ
+    assert np.isclose(np.log(out[2, 0]), np.interp(lnw[2], lnw[[1, 3]], np.log([2.0, 4.0])))
+    assert np.array_equal(E.fill_template(lnu, np.ones_like(good), wave, shape), lnu)
+
+
 def test_vmax_weights():
     # Dentro de un survey, 1 mag más débil = volumen 10^0.6 menor (euclídeo a z chico) = más peso.
     M = np.array([-19.0, -18.0, -19.0, -19.0])

@@ -47,6 +47,20 @@ def test_support_mask_con_corrimiento_por_fila():
     assert m[:, 0].tolist() == [True, False]
 
 
+def test_select_bands_prioriza_cobertura_en_lambda():
+    # 8 bandas: UVW2 y J con pocos puntos (3) y muchas ópticas; con λ se conservan los extremos.
+    lam_of = {"W2": 2000, "U": 3500, "B": 4400, "g": 4800, "V": 5400, "r": 6200, "i": 7600,
+              "J": 12300}
+    npts = {"W2": 3, "U": 5, "B": 20, "g": 30, "V": 20, "r": 40, "i": 30, "J": 3}
+    band = np.array([b for b, n in npts.items() for _ in range(n)])
+    lam = np.array([lam_of[b] for b in band], float)
+    keep, dropped = gpgrid.select_bands(band, 6, lam)
+    kept = set(np.unique(band[keep]))
+    assert {"W2", "J"} <= kept and len(kept) == 6 and len(dropped) == 2
+    keep0, _ = gpgrid.select_bands(band, 6)                         # sin λ: por número de puntos
+    assert "W2" not in set(band[keep0]) and "J" not in set(band[keep0])
+
+
 def test_support_mask_max_dlnw():
     # Con llam = 0.44 (típico), 7000 Å está a 0.34 en ln λ de 5000 Å: dentro de una longitud de
     # escala, pero fuera con max_dlnw = 0.15.

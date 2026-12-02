@@ -8,7 +8,8 @@ ln λ; F. Förster) y su posterior se evalúa en una grilla común.
 - El GP se ajusta en f_nu observado [µJy]; la imagen se pasa a L_nu multiplicando por
   `distances.lnu_factor(mu, z)` (constante por objeto).
 - gpimg admite 6 longitudes de onda por curva (`MAXB`). Si un objeto tiene más bandas, se quedan
-  las 6 con más puntos y se informa cuáles se descartaron (no se fusionan bandas distintas).
+  6 elegidas para cubrir λ (las extremas y luego las más separadas en ln λ; `select_bands`) y se
+  informa cuáles se descartaron (no se fusionan bandas distintas).
 - Jitter: se ajusta con y sin un término de ruido blanco extra y se usa el jitter solo si baja el
   -log L en más de 1 (criterio de Akaike con un parámetro más).
 
@@ -31,15 +32,38 @@ MAXB = 6  # GPIMG_MAXB de gpimg 0.2.0
 JITTER_DNLL = 1.0
 
 
-def select_bands(band, maxb=MAXB):
-    """(máscara de puntos a usar, bandas descartadas). Con más de `maxb` bandas quedan las de más
-    puntos (empate: orden alfabético)."""
+def select_bands(band, maxb=MAXB, lam=None, min_pts=3):
+    """(máscara de puntos a usar, bandas descartadas). Con más de `maxb` bandas:
+    - sin `lam`: quedan las de más puntos (empate: orden alfabético);
+    - con `lam` (λ por punto; 2026-12-02, rango 1600–11 000 Å): se prioriza cubrir λ. Entre las
+      bandas con ≥ `min_pts` puntos se toman la más azul y la más roja y luego, una a una, la que
+      está más lejos en ln λ de las ya elegidas (empate: más puntos). Si no alcanzan, se completa
+      por número de puntos. Así no se pierden las bandas UV y NIR, que suelen tener pocos puntos."""
     band = np.asarray(band).astype(str)
     names, counts = np.unique(band, return_counts=True)
     if names.size <= maxb:
         return np.ones(band.size, bool), []
-    order = sorted(zip(-counts, names))
-    keep = [n for _, n in order[:maxb]]
+    if lam is None:
+        order = sorted(zip(-counts, names))
+        keep = [n for _, n in order[:maxb]]
+        return np.isin(band, keep), sorted(set(names) - set(keep))
+    lam = np.asarray(lam, float)
+    lnl = {n: float(np.log(np.median(lam[band == n]))) for n in names}
+    cnt = dict(zip(names, counts))
+    cand = [n for n in names if cnt[n] >= min_pts]
+    keep = []
+    if cand:
+        keep = [min(cand, key=lambda n: lnl[n])]
+        reddest = max(cand, key=lambda n: lnl[n])
+        if reddest not in keep and maxb > 1:
+            keep.append(reddest)
+        while len(keep) < maxb and len(keep) < len(cand):
+            rest = [n for n in cand if n not in keep]
+            keep.append(max(rest, key=lambda n: (min(abs(lnl[n] - lnl[k]) for k in keep),
+                                                 cnt[n])))
+    if len(keep) < maxb:
+        rest = sorted((-cnt[n], n) for n in names if n not in keep)
+        keep += [n for _, n in rest[:maxb - len(keep)]]
     return np.isin(band, keep), sorted(set(names) - set(keep))
 
 
@@ -85,7 +109,7 @@ def fit_object(sn, mjd, band, lam_obs, flux, err, z, t0=None, maxb=MAXB, jitter=
     origin = (np.full(mjd.size, "phot") if origin is None else np.asarray(origin).astype(str))
     ok = np.isfinite(mjd) & np.isfinite(flux) & np.isfinite(err) & (err > 0) & np.isfinite(lam_obs)
     mjd, band, lam_obs, flux, err, origin = (x[ok] for x in (mjd, band, lam_obs, flux, err, origin))
-    keep, dropped = select_bands(band, maxb)
+    keep, dropped = select_bands(band, maxb, lam_obs)
     mjd, band, lam_obs, flux, err, origin = (x[keep] for x in (mjd, band, lam_obs, flux, err,
                                                                  origin))
     if t0 is None:

@@ -196,9 +196,9 @@ def main(argv=None):
     ap.add_argument("--t-min", type=float, default=-30.0)
     ap.add_argument("--t-max", type=float, default=90.0)
     ap.add_argument("--dt", type=float, default=3.0)
-    ap.add_argument("--wave-min", type=float, default=3300.0)
-    ap.add_argument("--wave-max", type=float, default=8800.0)
-    ap.add_argument("--n-wave", type=int, default=20)
+    ap.add_argument("--wave-min", type=float, default=R.WAVE_RANGE[0])
+    ap.add_argument("--wave-max", type=float, default=R.WAVE_RANGE[1])
+    ap.add_argument("--n-wave", type=int, default=R.N_WAVE)
     ap.add_argument("--out", default=os.path.join(HERE, "out", "diag"))
     ap.add_argument("--plot", nargs="*", default=[],
                     help="SN a graficar (datos alineados y ajuste con H sin el objeto)")

@@ -41,11 +41,18 @@ from distances import lnu_factor  # noqa: E402
 OUT = os.path.join(ASSEMBLE, "out")
 L_UNIT = 1e27            # L_nu en unidades de 1e27 erg/s/Hz
 ERR_FLOOR_MAG = 0.03     # piso de calibración fotométrica, en cuadratura
-MAX_OPT_WAVE = 10000.0   # solo bandas ópticas (Å, observador): el NIR queda fuera
+# Rango del template (2026-12-02: toda la investigación en 1600–11 000 Å en reposo). Entran las
+# bandas con λ en reposo dentro del rango ampliado en 0.1 en ln λ (≈ 1450–12 150 Å), que todavía
+# informan los bordes; antes se cortaba en 10 000 Å observados y el NIR quedaba fuera.
+WAVE_RANGE = (1600.0, 11000.0)
+REST_MARGIN = 0.1
+REST_CUT = (WAVE_RANGE[0] * math.exp(-REST_MARGIN), WAVE_RANGE[1] * math.exp(REST_MARGIN))
+N_WAVE = 38              # mismo paso en ln λ (≈ 0.052) que la grilla vieja de 20 filas en 3300–8800
 MIN_POINTS = 10          # puntos por objeto para ajustar el GP
 MIN_CELLS = 30           # píxeles con peso por objeto
 MIN_OBJ = 8              # objetos con peso por píxel
 SESN_TYPES = ["IIb", "Ib", "Ic", "Ic-BL"]
+UVOT_BANDS = ("uvotuvw2", "uvotuvm2", "uvotuvw1", "uvotu")
 FORCED_WINDOW = (-30.0, 200.0)   # días (observador) desde la primera detección, como las alertas
 
 
@@ -54,7 +61,8 @@ def _phot(path, survey, sample_name, extra=None):
     d = pd.read_csv(path, dtype={"sn": str})
     if "in_sample" in d:
         d = d[d["in_sample"]]
-    d = d[d["fnu_ujy"].notna() & d["fnu_err_ujy"].notna() & (d["lambda_eff"] < MAX_OPT_WAVE)]
+    d = d[d["fnu_ujy"].notna() & d["fnu_err_ujy"].notna()
+          & d["lambda_rest"].between(*REST_CUT)]
     floor = d["fnu_ujy"].abs() * ERR_FLOOR_MAG * math.log(10) / 2.5
     d = d.assign(err=np.hypot(d["fnu_err_ujy"], floor), origin="phot", survey=survey,
                  sample=sample_name)
@@ -112,6 +120,17 @@ def load_class(cls, case, exclude=(), use_forced=True):
             # sin SN en común con ZTF (2018-) ni con CSP/CfA (hasta 2009).
             parts.append(_phot(ptf, "PTF", "ptf_icbl"))
         ph = pd.concat(parts, ignore_index=True)
+        sousa = os.path.join(OUT, "sousa_icbl", "photometry.csv")
+        if os.path.exists(sousa):
+            # UV de Swift/UVOT (SOUSA, `build_sousa_icbl.py`; 2026-12-02, rango 1600–11 000 Å):
+            # solo UVW2, UVM2, UVW1 y U; B y V de UVOT repetirían bandas ópticas. Cada punto se
+            # asigna a la muestra y survey de su SN, para que el GP lo ajuste junto al resto.
+            uv = _phot(sousa, "Swift", "sousa_icbl")
+            uv = uv[uv["band"].isin(UVOT_BANDS)]
+            key = ph.drop_duplicates("sn").set_index("sn")
+            uv = uv[uv["sn"].isin(key.index)]
+            uv = uv.assign(survey=uv["sn"].map(key["survey"]), sample=uv["sn"].map(key["sample"]))
+            ph = pd.concat([ph, uv[ph.columns]], ignore_index=True)
         if case == "A":
             # Espectros de WISeREP como fotometría sintética escalada a la fotometría de su época
             # (`assemble/build_wiserep_icbl.py`): colores en bandas nuevas (U, i, z) y relleno
@@ -447,9 +466,9 @@ def main(argv=None):
     ap.add_argument("--t-max", type=float, default=150.0)
     ap.add_argument("--dt", type=float, default=3.0)
     ap.add_argument("--dt-peak", type=float, default=0.5)
-    ap.add_argument("--wave-min", type=float, default=3300.0)
-    ap.add_argument("--wave-max", type=float, default=8800.0)
-    ap.add_argument("--n-wave", type=int, default=20)
+    ap.add_argument("--wave-min", type=float, default=WAVE_RANGE[0])
+    ap.add_argument("--wave-max", type=float, default=WAVE_RANGE[1])
+    ap.add_argument("--n-wave", type=int, default=N_WAVE)
     ap.add_argument("--radius", type=float, default=1.0)
     ap.add_argument("--max-dlnw", type=float, default=None,
                     help="máscara de soporte: solo datos a <= esto en ln λ de la fila (2026-12-02)")
