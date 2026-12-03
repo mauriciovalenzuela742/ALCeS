@@ -236,7 +236,8 @@ HISTORICAL_TREST = (-30, 100)
 
 
 def main(class_key: str, ngentot_override: int | None = None, seed_index: int = 0, wfd: bool = False,
-         out_dir_override: Path | str | None = None, real_trest: bool = False):
+         out_dir_override: Path | str | None = None, real_trest: bool = False,
+         opsim_run: str | None = None):
     cfg = CLASS_CONFIGS[class_key]
     # Fase 17: WFD usa el mismo NGENTOT que DDF (ver run_simsed_poc.py).
     ngentot = ngentot_override if ngentot_override is not None else cfg.get("ngentot_lc", NGENTOT_LC)
@@ -244,15 +245,20 @@ def main(class_key: str, ngentot_override: int | None = None, seed_index: int = 
     seed_suffix = f"_seed{seed_index}" if seed_index else ""
     wfd_suffix = "_wfd" if wfd else ""
     trest_suffix = "_realtrest" if real_trest else ""
+    # base OpSim alternativa (data/opsim/<run>.db); por defecto, la historica.
+    opsim_db = REPO_ROOT / f"data/opsim/{opsim_run}.db" if opsim_run else OPSIM_DB
+    if not opsim_db.exists():
+        raise FileNotFoundError(opsim_db)
+    run_suffix = f"_{opsim_run}" if opsim_run else ""
     if out_dir_override is not None:
         out_dir = Path(out_dir_override)
     else:
-        out_dir = HERE / f"poc_output_non1ased_{class_key.lower().replace('-', '')}{seed_suffix}{wfd_suffix}{trest_suffix}"
+        out_dir = HERE / f"poc_output_non1ased_{class_key.lower().replace('-', '')}{seed_suffix}{wfd_suffix}{trest_suffix}{run_suffix}"
     out_dir.mkdir(parents=True, exist_ok=True)
     trest_range = GENRANGE_TREST_REAL[class_key] if real_trest else HISTORICAL_TREST
     t_start = time.time()
 
-    con = sqlite3.connect(str(OPSIM_DB))
+    con = sqlite3.connect(str(opsim_db))
     df = pd.read_sql_query("SELECT * FROM observations", con)
     if wfd:
         # Fase 17: ver run_simsed_poc.py -- WFD es "todo lo que no es DDF"
@@ -459,6 +465,7 @@ def main(class_key: str, ngentot_override: int | None = None, seed_index: int = 
         "class_key": class_key,
         "model_class": "NON1ASED",
         "strategy": "WFD" if wfd else "DDF",
+        "opsim": opsim_db.stem,
         "seed_index": seed_index,
         "ngentot_lc": ngentot,
         "n_with_obs": len(head_df),
@@ -501,10 +508,11 @@ if __name__ == "__main__":
     _wfd = "--wfd" in _args
     # Fase 99: --real-trest usa el GENRANGE_TREST real del .INPUT (opcional).
     _real_trest = "--real-trest" in _args
-    _args = [a for a in _args if a not in ("--wfd", "--real-trest")]
+    _opsim = next((a.split("=", 1)[1] for a in _args if a.startswith("--opsim=")), None)
+    _args = [a for a in _args if a not in ("--wfd", "--real-trest") and not a.startswith("--opsim=")]
     if len(_args) not in (1, 2) or _args[0] not in CLASS_CONFIGS:
         print(f"uso: python3 run_non1ased_poc.py <clase> [seed_index] [--wfd] [--real-trest]  "
               f"(opciones: {list(CLASS_CONFIGS)})")
         sys.exit(1)
     _seed_index = int(_args[1]) if len(_args) == 2 else 0
-    main(_args[0], seed_index=_seed_index, wfd=_wfd, real_trest=_real_trest)
+    main(_args[0], seed_index=_seed_index, wfd=_wfd, real_trest=_real_trest, opsim_run=_opsim)

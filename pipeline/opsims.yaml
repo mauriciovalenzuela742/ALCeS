@@ -138,10 +138,10 @@ runs:
     family: "baseline"
     filename: "baseline_v5.3.3_10yrs.db"
     survey_years: 10
-    label: "Baseline v5.3.3 — patch MAS RECIENTE disponible (03-Jul-2026)"
+    label: "Baseline v5.3.3 — patch de Jul-2026 (superado por v5.3.7)"
     footprint: "WFD + 5 DDF; mismo footprint que v5.3.x"
     status: "registered"
-    size_bytes: 746434560          # confirmado en el indice, 03-Jul-2026
+    size_bytes: 750768128          # indice del 2-Dic-2026: archivo reemplazado el 08-Jul-2026
     notes: >
       La version mas reciente de la baseline v5.3 al momento de escribir este
       registro. Confirmado en el indice S3DF, no documentado aun en un post
@@ -156,8 +156,21 @@ runs:
     survey_years: 11
     label: "Baseline v5.3.3 — extension a 11 anhos (mas reciente)"
     status: "registered"
-    size_bytes: 823803904          # confirmado en el indice, 03-Jul-2026
+    size_bytes: 827666432          # indice del 2-Dic-2026: archivo reemplazado el 08-Jul-2026
     notes: "Ver baseline_v5.3.3_10yrs."
+
+  # ------------------------------------------- BASELINE v5.3.7 (mas reciente al 2-Dic-2026)
+  baseline_v5.3.7_10yrs:
+    release: "5.3"
+    family: "baseline"
+    filename: "baseline_v5.3.7_10yrs.db"
+    survey_years: 10
+    label: "Baseline v5.3.7 — la mas reciente en el indice S3DF (31-Oct-2026)"
+    status: "registered"
+    size_bytes: 736378880          # confirmado en el indice, 31-Oct-2026
+    notes: >
+      Indice revisado el 2-Dic-2026: tambien existen v5.3.4 a v5.3.6 (no
+      registradas). Nombre y tamanho tomados del indice; sin release notes revisadas.
 
   # ------------------------------------------------- OTRAS VARIANTES v5.3.0
   # Filenames y tamanhos confirmados listando cada carpeta del indice.
