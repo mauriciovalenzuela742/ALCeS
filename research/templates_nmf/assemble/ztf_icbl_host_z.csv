@@ -2,3 +2,8 @@ sn,z_host,host,z_ref,note
 ZTF20abswdbg,0.042,WISEA J031517.67+370055.3,2024ApJ...962...68A,"NED, 4.9 arcsec; z de BTS 0.03 (dos decimales)"
 ZTF21aadatfg,0.041,SDSS J160732.82+364646.2,2024ApJ...962...68A,"NED, 0.6 arcsec; z de BTS 0.05 (dos decimales)"
 ZTF25aajuqtp,0.01439,UGC 04023,2000UZC...C......0F,"NED, 0.4 arcsec, +-0.00009; z de BTS 0.01 (dos decimales)"
+ZTF21aagtpro,0.0175,,arXiv:2302.09226,"SN 2021bmf; lineas del host, Keck/LRIS; z de BTS 0.04 (dos decimales)"
+ZTF21abmjgwf,0.035,,arXiv:2302.09226,"SN 2021too; lineas del host, DBSP; z de BTS 0.07 (dos decimales)"
+ZTF21aapecxb,0.077,,arXiv:2408.14586,"SN 2021fop; lineas del host, SPRAT; z de BTS 0.05 (dos decimales)"
+ZTF21aaxxihx,0.07,,arXiv:2408.14586,"SN 2021ktv; lineas del host, DBSP; z de BTS 0.06 (dos decimales)"
+ZTF20aapcbmc,0.032,,arXiv:2302.09226,"SN 2020dgd; lineas debiles del host, LRIS; z de BTS 0.03 (dos decimales)"

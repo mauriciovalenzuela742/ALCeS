@@ -373,6 +373,7 @@ def run_config(objs, variant, grid, args, out):
                 gout = {}
                 mean, sd, _, n_eval = photcv.phot_cv(V, Wt, pts, good, shape, lnw_grid, t_grid, k,
                                                      a * wmed, n_folds=args.folds,
+                                                     seed=args.cv_seed,
                                                      stat=args.cv_stat, groups=groups,
                                                      group_out=gout)
                 cv[(a, k)] = (mean, sd, float(n_eval))
@@ -480,6 +481,8 @@ def main(argv=None):
     ap.add_argument("--cv", choices=["phot", "cells"], default="phot",
                     help="phot: doble validación contra la fotometría (photcv, 2026-11-14); "
                          "cells: celdas ocultas de la imagen GP (la de antes, χ² ≈ 0)")
+    ap.add_argument("--cv-seed", type=int, default=0,
+                    help="semilla de la partición en pliegues y del inicio del NMF en la validación")
     ap.add_argument("--cv-stat", choices=["median", "group", "pooled"], default="median",
                     help="resumen por pliegue de la validación phot; group: mediana por grupo de "
                          "bandas (pocas/multi) y promedio entre grupos (2026-11-25)")

@@ -102,10 +102,10 @@ def main(argv=None):
     sample = pd.DataFrame({"sn": bts["sn_name"], "iau": bts["alt_names"],
                            "ra": bts["ra"].astype(float), "dec": bts["dec"].astype(float),
                            "z_helio": pd.to_numeric(bts["z"], errors="coerce"), "type": "Ic-BL"})
-    # z del host (NED) donde BTS da z de dos decimales (ajuste al espectro de la SN, error ~0.01):
+    # z del host (NED o líneas en la literatura) donde BTS da z de dos decimales (ajuste al espectro de la SN, error ~0.01):
     # `check_host_z.py`, revisado a mano el 2026-12-02 (`ztf_icbl_host_z.csv`).
     host = pd.read_csv(HOST_Z, dtype={"sn": str}).set_index("sn")["z_host"]
-    sample["z_source"] = np.where(sample["sn"].isin(host.index), "ned_host", "bts")
+    sample["z_source"] = np.where(sample["sn"].isin(host.index), "host", "bts")
     sample["z_helio"] = sample["sn"].map(host).fillna(sample["z_helio"])
     sample["ebv_mw"] = ebv_mw(sample, os.path.join(args.out, "ebv_mw_irsa.csv"))
 
