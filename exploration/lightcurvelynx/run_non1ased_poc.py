@@ -205,6 +205,20 @@ CLASS_CONFIGS = {
         dndz=("ccs15", 0.011),
         sntype=35,
     ),
+    "NMF-IcBL-UVmw": dict(
+        non1ased_dir=SNANA_HOME / "run_SNANA/elastic/model_libs_updates/NON1ASED.ALCES_NMF_IcBL_UVmw",
+        input_path=SNANA_HOME / "run_SNANA/elastic/model_config/SIMGEN_INCLUDE_ALCES_NMF_IcBL_UVmw.INPUT",
+        genrange_redshift=(0.011, 1.5),
+        dndz=("ccs15", 0.011),
+        sntype=35,
+    ),
+    "NMF-IcBL-UVtotal": dict(
+        non1ased_dir=SNANA_HOME / "run_SNANA/elastic/model_libs_updates/NON1ASED.ALCES_NMF_IcBL_UVtotal",
+        input_path=SNANA_HOME / "run_SNANA/elastic/model_config/SIMGEN_INCLUDE_ALCES_NMF_IcBL_UVtotal.INPUT",
+        genrange_redshift=(0.011, 1.5),
+        dndz=("ccs15", 0.011),
+        sntype=35,
+    ),
 }
 
 
@@ -231,6 +245,8 @@ GENRANGE_TREST_REAL = {
     "SLSN-I": (-100.0, 500.0),
     "KN-BULLA-BNS-M2COMP": (-100.0, 500.0),
     "NMF-IcBL": (-54.0, 300.0),
+    "NMF-IcBL-UVmw": (-54.0, 300.0),
+    "NMF-IcBL-UVtotal": (-54.0, 300.0),
 }
 HISTORICAL_TREST = (-30, 100)
 

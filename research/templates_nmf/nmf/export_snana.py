@@ -41,6 +41,7 @@ import pandas as pd
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import peak as peakmod  # noqa: E402
+import uvnir_fill  # noqa: E402
 import wnmf  # noqa: E402
 
 L_UNIT = 1e27                     # V en unidades de 1e27 erg/s/Hz (run_grid.L_UNIT)
@@ -470,6 +471,9 @@ def main(argv=None):
     ap.add_argument("--dlam", type=float, default=10.0)
     ap.add_argument("--extend", choices=["v19", "none"], default="v19")
     ap.add_argument("--v19-dir", default=V19_DIR)
+    ap.add_argument("--fill-spectra", default=None,
+                    help="tabla de uvnir_fill.py: relleno con espectros UV/NIR en vez de V19")
+    ap.add_argument("--fill-ebv", choices=["mw", "total"], default="mw")
     ap.add_argument("--rise", choices=["powerlaw", "none"], default="powerlaw",
                     help="powerlaw: subida (τ − τ_exp)^n pegada al template en τ_m (2026-11-27)")
     ap.add_argument("--rise-n", type=float, default=2.0)
@@ -516,6 +520,9 @@ def main(argv=None):
         # Píxeles sin soporte: forma de V19 anclada en la fila medida más cercana (por objeto, con
         # su fase física). La máscara va a components.npz y la cobertura por fila al README.
         logshape = V19LogShape(args.v19_dir, wave)
+        if args.fill_spectra:
+            logshape = uvnir_fill.EmpiricalLogShape(logshape, pd.read_csv(args.fill_spectra), wave,
+                                                    ebv=args.fill_ebv)
         for i in range(len(lnus)):
             s_r, s_d = (float(x) for x in m["stretch"][i])
             lnus[i] = fill_template(lnus[i], good, wave,
@@ -595,8 +602,10 @@ def main(argv=None):
                f"{100 * m['good'].mean():.0f}% de los pixeles con datos; filas con >= 50% medido: "
                f"{measured.min():.0f}-{measured.max():.0f} A" if measured.size else "ninguna fila "
                "con >= 50% medido") + ("" if m["good"].all() else
-                                        "; el resto relleno con la forma mediana de las Ic-BL de "
-                                        "V19 anclada en la fila medida mas cercana (fill_template)")
+                                        "; el resto relleno con " + (
+        f"espectros UV/NIR de Ic-BL (uvnir_fill, extincion {args.fill_ebv}) sobre la forma de V19"
+        if args.fill_spectra else "la forma mediana de las Ic-BL de V19")
+        + ", anclada en la fila medida mas cercana (fill_template)")
     trest0 = float(np.floor(min(phase0))) - 1.0
     rise_txt = (f"subida en ley de potencia (n = {args.rise_n:g}) desde la explosion, empalmada "
                 f"en tau_m (flujo >= {args.rise_match:g} del maximo); {int((~params['rise_fallback']).sum())}"
