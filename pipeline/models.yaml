@@ -213,6 +213,12 @@ NMF_IcBL_r5m:
   ngen_wfd: 200000
   ngen_ddf: 20000
 
+# Prueba: r5m con k = 9 (misma corrida, ajuste final rehecho por export_snana --k 9).
+NMF_IcBL_r5mk9:
+  simgen_include: "${ALCES_DATA}/run_SNANA/elastic/model_config/SIMGEN_INCLUDE_ALCES_NMF_IcBL_r5mk9.INPUT"
+  ngen_wfd: 200000
+  ngen_ddf: 20000
+
 # Template NMF de Ic-BL r5z (relleno UV/NIR mw): como r5m y sin los z de dos decimales de BTS ni de SNID sin z de host. Comparacion.
 NMF_IcBL_r5z:
   simgen_include: "${ALCES_DATA}/run_SNANA/elastic/model_config/SIMGEN_INCLUDE_ALCES_NMF_IcBL_r5z.INPUT"
