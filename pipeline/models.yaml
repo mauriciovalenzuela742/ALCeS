@@ -219,6 +219,13 @@ NMF_IcBL_r5mk9:
   ngen_wfd: 200000
   ngen_ddf: 20000
 
+# Template NMF de Ic-BL r6x (k = 7, 109 SED): sin 2022xzc, sin UVOT temprano de 2006aj ni puntos
+# malos de ATLAS, escalas minimas del GP y maximo en 3300-8800 A. CANDIDATO.
+NMF_IcBL_r6x:
+  simgen_include: "${ALCES_DATA}/run_SNANA/elastic/model_config/SIMGEN_INCLUDE_ALCES_NMF_IcBL_r6x.INPUT"
+  ngen_wfd: 200000
+  ngen_ddf: 20000
+
 # Template NMF de Ic-BL r5z (relleno UV/NIR mw): como r5m y sin los z de dos decimales de BTS ni de SNID sin z de host. Comparacion.
 NMF_IcBL_r5z:
   simgen_include: "${ALCES_DATA}/run_SNANA/elastic/model_config/SIMGEN_INCLUDE_ALCES_NMF_IcBL_r5z.INPUT"

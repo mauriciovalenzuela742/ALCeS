@@ -219,6 +219,13 @@ CLASS_CONFIGS = {
         dndz=("ccs15", 0.011),
         sntype=35,
     ),
+    "NMF-IcBL-r6x": dict(
+        non1ased_dir=SNANA_HOME / "run_SNANA/elastic/model_libs_updates/NON1ASED.ALCES_NMF_IcBL_r6x",
+        input_path=SNANA_HOME / "run_SNANA/elastic/model_config/SIMGEN_INCLUDE_ALCES_NMF_IcBL_r6x.INPUT",
+        genrange_redshift=(0.011, 1.5),
+        dndz=("ccs15", 0.011),
+        sntype=35,
+    ),
     "NMF-IcBL-r5z": dict(
         non1ased_dir=SNANA_HOME / "run_SNANA/elastic/model_libs_updates/NON1ASED.ALCES_NMF_IcBL_r5z",
         input_path=SNANA_HOME / "run_SNANA/elastic/model_config/SIMGEN_INCLUDE_ALCES_NMF_IcBL_r5z.INPUT",
@@ -261,6 +268,7 @@ GENRANGE_TREST_REAL = {
     "NMF-IcBL": (-54.0, 300.0),
     "NMF-IcBL-UVmw": (-54.0, 300.0),
     "NMF-IcBL-r5m": (-54.0, 300.0),
+    "NMF-IcBL-r6x": (-54.0, 300.0),
     "NMF-IcBL-r5z": (-54.0, 300.0),
     "NMF-IcBL-UVtotal": (-54.0, 300.0),
 }

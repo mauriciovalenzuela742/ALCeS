@@ -97,10 +97,12 @@ class ObjectGP:
 
 
 def fit_object(sn, mjd, band, lam_obs, flux, err, z, t0=None, maxb=MAXB, jitter="auto",
-               origin=None):
+               origin=None, min_lt=None, min_lw=None):
     """Ajusta el GP de un objeto. `lam_obs` es la λ_eff del filtro de cada punto (sistema del
     observador); por banda se usa su mediana. `origin` ("phot"/"spec" por punto) solo se guarda,
-    para validar después contra la fotometría real."""
+    para validar después contra la fotometría real. `min_lt` [d] y `min_lw` [ln λ] (2026-12-04):
+    cotas inferiores de las escalas; sin ellas una escala puede caer al límite de gpimg y dejar las
+    bandas o las épocas desconectadas."""
     import gpimg
 
     mjd, flux, err = (np.asarray(x, float) for x in (mjd, flux, err))
@@ -117,10 +119,20 @@ def fit_object(sn, mjd, band, lam_obs, flux, err, z, t0=None, maxb=MAXB, jitter=
     t = (mjd - t0) / (1.0 + z)
     waves = {b: float(np.median(lam_obs[band == b])) / (1.0 + z) for b in np.unique(band)}
     gp = gpimg.GP(t, band, flux, err, wavelengths=waves)
-    r0 = gp.fit()
+    def fit_bounds(jit):
+        if min_lt is None and min_lw is None:
+            return {}
+        lo, hi = np.array(gpimg.default_bounds(gp.flux, gp.flux_err, jit), float).T
+        for i, m in ((1, min_lt), (2, min_lw)):
+            if m is not None:
+                lo[i] = max(lo[i], np.log(m))
+        th0 = np.clip(gpimg.default_theta0(gp.flux, gp.flux_err, jit), lo, hi)
+        return {"bounds": list(zip(lo, hi)), "theta0": th0}
+
+    r0 = gp.fit(**fit_bounds(False))
     th, nll, use_j, conv = gp.theta.copy(), r0.nll, False, r0.converged
     if jitter in ("auto", True):
-        r1 = gp.fit(jitter=True)
+        r1 = gp.fit(jitter=True, **fit_bounds(True))
         if jitter is True or r0.nll - r1.nll > JITTER_DNLL:
             th, nll, use_j, conv = gp.theta.copy(), r1.nll, True, r1.converged
         gp.theta = th

@@ -54,6 +54,32 @@ MIN_OBJ = 8              # objetos con peso por píxel
 SESN_TYPES = ["IIb", "Ib", "Ic", "Ic-BL"]
 UVOT_BANDS = ("uvotuvw2", "uvotuvm2", "uvotuvw1", "uvotu")
 FORCED_WINDOW = (-30.0, 200.0)   # días (observador) desde la primera detección, como las alertas
+# UV temprano que no es de la SN: 2006aj (GRB 060218, MJD 53784.149), ruptura y enfriamiento hasta
+# ~3 d; con esos 160 puntos de UVOT la escala temporal del GP caía a 0.5 d (2026-12-04).
+UV_FROM_MJD = {"2006aj": 53787.15}
+
+
+def bad_atlas(forced, alerts, nsig=5.0, dt=1.5, frac=0.15, ratio=0.9, n_drop=3):
+    """Máscara de puntos de ATLAS a descartar (2026-12-04): ATLAS o contra ZTF r de alertas a ≤ `dt`
+    días, |F_o − ratio·F_r| > nsig · hypot(σ_o, frac·F_r). Un objeto con ≥ `n_drop` puntos malos
+    pierde la banda o (línea base o referencia mal restada; SN 2025svz tenía −1450 µJy)."""
+    bad = np.zeros(len(forced), bool)
+    r = {sn: g.sort_values("mjd") for sn, g in alerts[alerts["band"] == "ztfr"].groupby("sn")}
+    sn, band = forced["sn"].to_numpy(), forced["band"].to_numpy()
+    mjd, f, e = (forced[c].to_numpy(float) for c in ("mjd", "fnu_ujy", "err"))
+    for i in np.flatnonzero(band == "atlaso"):
+        if sn[i] not in r:
+            continue
+        g = r[sn[i]]
+        j = int(np.argmin(np.abs(g["mjd"].to_numpy() - mjd[i])))
+        if abs(g["mjd"].to_numpy()[j] - mjd[i]) > dt:
+            continue
+        fr = float(g["fnu_ujy"].to_numpy()[j])
+        bad[i] = abs(f[i] - ratio * fr) > nsig * np.hypot(e[i], frac * fr)
+    for s in np.unique(sn[bad]):
+        if bad[sn == s].sum() >= n_drop:
+            bad |= (sn == s) & (band == "atlaso")
+    return bad
 
 
 # ------------------------------------------------------------------------------------ datos
@@ -72,7 +98,7 @@ def _phot(path, survey, sample_name, extra=None):
     return d[cols + [c for c in ("type",) if c in d]]
 
 
-def load_class(cls, case, exclude=(), use_forced=True):
+def load_class(cls, case, exclude=(), use_forced=True, clean_atlas=False, cut_uv=False):
     """Tabla larga de puntos (fotometría y, en el caso A, sintética) de una clase."""
     if cls == "snii":
         ph = _phot(os.path.join(OUT, "csp_snii", "photometry.csv"), "CSP", "csp_snii",
@@ -106,6 +132,11 @@ def load_class(cls, case, exclude=(), use_forced=True):
                                 dtype={"sn": str}).set_index("sn")["first_det_mjd"]
             dt = fp["mjd"] - fp["sn"].map(first)
             fp = fp[(dt >= FORCED_WINDOW[0]) & (dt <= FORCED_WINDOW[1])]
+            if clean_atlas:
+                bad = bad_atlas(fp, ztf)
+                print(f"ATLAS descartado: {bad.sum()} puntos; "
+                      f"{fp[bad].groupby('sn').size().to_dict()}", flush=True)
+                fp = fp[~bad]
             have = set(zip(fp["sn"], fp["band"]))
             keep = [(s, b) not in have for s, b in zip(ztf["sn"], ztf["band"])]
             ztf = pd.concat([fp, ztf[keep]], ignore_index=True)
@@ -129,6 +160,8 @@ def load_class(cls, case, exclude=(), use_forced=True):
             uv = uv[uv["band"].isin(UVOT_BANDS)]
             key = ph.drop_duplicates("sn").set_index("sn")
             uv = uv[uv["sn"].isin(key.index)]
+            if cut_uv:
+                uv = uv[uv["mjd"] >= uv["sn"].map(UV_FROM_MJD).fillna(-np.inf)]
             uv = uv.assign(survey=uv["sn"].map(key["survey"]), sample=uv["sn"].map(key["sample"]))
             ph = pd.concat([ph, uv[ph.columns]], ignore_index=True)
         if case == "A":
@@ -173,7 +206,7 @@ def process_objects(ph, dist, grid, args):
             continue
         z, mu = float(dr["z_helio"]), float(dr["mu"])
         obj = gpgrid.fit_object(sn, g["mjd"], g["band"], g["lambda_eff"], g["fnu_ujy"], g["err"], z,
-                                origin=g["origin"])
+                                origin=g["origin"], min_lt=args.min_lt, min_lw=args.min_lw)
         lt, ll = obj.length_time, obj.length_wave
         row.update(z=z, mu=mu, dist_method=dr["dist_method"], t0_mjd=obj.t0, l_time=lt, l_wave=ll,
                    jitter=obj.jitter, nll=obj.nll, converged=obj.converged,
@@ -185,7 +218,8 @@ def process_objects(ph, dist, grid, args):
             rows.append(row)
             continue
         mean, var = gpgrid.predict_image(obj, tf, wave)
-        pk = peakmod.find_peaks(tf, wave, mean, var, obj.t, obj.lnw, window=lt, llam=ll)
+        pk = peakmod.find_peaks(tf, wave, mean, var, obj.t, obj.lnw, window=lt, llam=ll,
+                                bol_range=args.peak_range)
         for v in ("bol", "band"):
             row[f"t_peak_{v}"], row[f"t_peak_err_{v}"], row[f"why_{v}"] = pk[v]
         row["t_rise_half"], row["t_dec_half"] = pk["bol_width"]
@@ -292,7 +326,7 @@ def stretch_factors(widths, lo=0.5, hi=2.0):
     return s, ref
 
 
-def set_stretch(objs, rise=False):
+def set_stretch(objs, rise=False, lim=(0.5, 2.0)):
     """Fija `obj.stretch` (caída, t₊½) y, con `rise`, `obj.stretch_rise` (subida, t₋½) del
     pseudo-bolométrico, en los objetos con máximo `bol` válido. Sin ancho medido, s = 1 (la mediana
     de la población). Devuelve un resumen para `summary.json`."""
@@ -302,7 +336,7 @@ def set_stretch(objs, rise=False):
         if side == "rise" and not rise:
             continue
         w = np.array([o.peaks["bol_width"][idx] for o in valid], float)
-        s, ref = stretch_factors(w)
+        s, ref = stretch_factors(w, *lim)
         for o, si in zip(valid, s):
             setattr(o, attr, float(si))
         n_meas = int(np.isfinite(w).sum())
@@ -325,7 +359,7 @@ def choose(cv):
 def run_config(objs, variant, grid, args, out):
     t_grid, wave = grid
     imgs, sns, pts, strs, drop = [], [], [], [], {}
-    stretch_info = (set_stretch(objs, rise=(variant == "bolstretch2"))
+    stretch_info = (set_stretch(objs, rise=(variant == "bolstretch2"), lim=args.stretch_lim)
                     if variant in peakmod.STRETCH_VARIANTS else None)
     for o in objs:
         r = aligned(o, variant, grid, args)
@@ -475,6 +509,14 @@ def main(argv=None):
                     help="máscara de soporte: solo datos a <= esto en ln λ de la fila (2026-12-02)")
     ap.add_argument("--no-forced", action="store_true",
                     help="no usar photometry_forced.csv (solo alertas en ZTF), como hasta 2026-12-01")
+    ap.add_argument("--min-lt", type=float, default=None, help="escala temporal mínima del GP [d]")
+    ap.add_argument("--min-lw", type=float, default=None, help="escala mínima del GP en ln λ")
+    ap.add_argument("--peak-range", type=float, nargs=2, default=None,
+                    help="λ en reposo del pseudo-bolométrico que fija máximo y anchos [Å]")
+    ap.add_argument("--stretch-lim", type=float, nargs=2, default=(0.5, 2.0),
+                    help="cotas del estiramiento por objeto")
+    ap.add_argument("--clean-atlas", action="store_true", help="ver bad_atlas (2026-12-04)")
+    ap.add_argument("--cut-uv", action="store_true", help="aplicar UV_FROM_MJD (2026-12-04)")
     ap.add_argument("--normalize", choices=["none", "peak"], default="none")
     ap.add_argument("--kmax", type=int, default=6)
     ap.add_argument("--folds", type=int, default=5)
@@ -501,7 +543,8 @@ def main(argv=None):
         tables = []
         for case in args.cases:
             try:
-                ph = load_class(cls, case, args.exclude, use_forced=not args.no_forced)
+                ph = load_class(cls, case, args.exclude, use_forced=not args.no_forced,
+                                clean_atlas=args.clean_atlas, cut_uv=args.cut_uv)
             except NotImplementedError as e:
                 print(f"{cls} caso {case}: omitido ({e})")
                 continue

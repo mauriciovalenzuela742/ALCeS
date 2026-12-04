@@ -114,7 +114,8 @@ def check_peak(t_peak, i, n, t_data, window):
     return ""
 
 
-def find_peaks(t, wave, mean, var, t_data, lnw_data, window, llam, ref_wave=REF_WAVE):
+def find_peaks(t, wave, mean, var, t_data, lnw_data, window, llam, ref_wave=REF_WAVE,
+               bol_range=None):
     """Máximo según las tres variantes.
 
     `t`, `wave`: grilla fina (en reposo) donde se evaluó la imagen `mean`/`var` (n_λ, n_t), que
@@ -129,8 +130,11 @@ def find_peaks(t, wave, mean, var, t_data, lnw_data, window, llam, ref_wave=REF_
     covered = np.array([np.min(np.abs(lnw_data - l)) <= llam for l in lnw])
     out = {}
 
-    if covered.any():
-        fb, sb = bol_curve(mean[covered], var[covered], wave[covered])
+    # `bol_range` (2026-12-04): el pseudo-bolométrico solo en esas λ en reposo, para que el UV
+    # temprano (ruptura, enfriamiento) no fije el máximo ni los anchos.
+    bol = covered if bol_range is None else covered & (wave >= bol_range[0]) & (wave <= bol_range[1])
+    if bol.any():
+        fb, sb = bol_curve(mean[bol], var[bol], wave[bol])
         tp, e, i = curve_peak(t, fb, sb)
         out["bol"] = (tp, e, check_peak(tp, i, t.size, t_data, window))
         # Ancho del pseudo-bolométrico para `bolstretch` (2026-11-25): (t₋½, t₊½).
