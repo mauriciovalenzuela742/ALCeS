@@ -46,6 +46,7 @@ SAMPLES = {
     "cfa_sesn": os.path.join(HERE, "out", "cfa_sesn", "sample.csv"),
     "ztf_icbl": os.path.join(HERE, "out", "ztf_icbl", "sample.csv"),
     "ptf_icbl": os.path.join(HERE, "out", "ptf_icbl", "sample.csv"),
+    "osc_icbl": os.path.join(HERE, "out", "osc_icbl", "sample.csv"),
 }
 
 

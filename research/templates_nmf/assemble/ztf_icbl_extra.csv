@@ -1,0 +1,5 @@
+sn,iau,ra,dec,z,z_ref
+ZTF26aalsmpp,SN2026fqv,185.025417,8.410139,0.070971,"NED SDSS, host a 1.7 arcsec"
+ZTF26aaonmha,SN2026gzf,149.928625,0.418417,0.034514,"NED SDSS, host a 0.2 arcsec"
+ZTF26abuxile,SN2026abvq,348.598083,5.619583,0.046132,"NED, KUG 2311+053 a 6.8 arcsec"
+ZTF21aardvol,SN2021htb,116.379958,46.667028,0.032323,"NED SDSS, host a 5.3 arcsec (Corsi+23 da 0.035)"

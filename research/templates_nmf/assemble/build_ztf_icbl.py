@@ -41,9 +41,11 @@ from build_csp_sesn import ebv_mw  # noqa: E402
 from mw_extinction import a_lambda  # noqa: E402
 
 API = "https://api.alerce.online/v2/lightcurve/lightcurve/{oid}"
+API_MS = "https://api-lsst.alerce.online/lightcurve_api/lightcurve?oid={oid}&survey_id=ztf"
 BANDS = {1: ("ztfg", 4746.5), 2: ("ztfr", 6366.4), 3: ("ztfi", 7829.0)}  # λ_eff (Å), SVO
 PARTS = os.path.join(HERE, "..", "catalog", "objects", "parts", "ztf_bts.csv")
 HOST_Z = os.path.join(HERE, "ztf_icbl_host_z.csv")
+EXTRA = os.path.join(HERE, "ztf_icbl_extra.csv")  # Ic-BL del censo fuera de BTS (2026-12-04)
 
 
 def fetch_lc(oid, cache, refresh=False):
@@ -57,6 +59,25 @@ def fetch_lc(oid, cache, refresh=False):
         time.sleep(0.3)
     with open(path, encoding="utf-8") as f:
         return json.load(f)
+
+
+def use_multisurvey_dubious(oid, cache):
+    """Cambia `dubious` del JSON en caché por el de la API multisurvey (la API v2 marca dudosas todas
+    las detecciones r, i de SN 2026abvq y la multisurvey no; las magnitudes son las mismas). Se
+    aplica solo a las SN de `EXTRA`, para no mover la muestra anterior."""
+    path = os.path.join(cache, f"{oid}.json")
+    with open(path, encoding="utf-8") as f:
+        lc = json.load(f)
+    if lc.get("dubious_source") != "multisurvey":
+        req = urllib.request.Request(API_MS.format(oid=oid), headers={"User-Agent": "templates-nmf"})
+        with urllib.request.urlopen(req, timeout=120) as f:
+            ms = {round(x["mjd"], 4): x["dubious"] for x in json.load(f)["detections"]}
+        for x in lc["detections"]:
+            x["dubious"] = ms.get(round(x["mjd"], 4), x["dubious"])
+        lc["dubious_source"] = "multisurvey"
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(lc, f)
+    return lc
 
 
 def detections(lc, window):
@@ -102,17 +123,24 @@ def main(argv=None):
     sample = pd.DataFrame({"sn": bts["sn_name"], "iau": bts["alt_names"],
                            "ra": bts["ra"].astype(float), "dec": bts["dec"].astype(float),
                            "z_helio": pd.to_numeric(bts["z"], errors="coerce"), "type": "Ic-BL"})
+    ex = pd.read_csv(EXTRA, dtype={"sn": str})
+    ex = ex.rename(columns={"z": "z_helio"})[["sn", "iau", "ra", "dec", "z_helio"]]
+    sample = pd.concat([sample, ex.assign(type="Ic-BL")], ignore_index=True)
     # z del host (NED o líneas en la literatura) donde BTS da z de dos decimales (ajuste al espectro de la SN, error ~0.01):
     # `check_host_z.py`, revisado a mano el 2026-12-02 (`ztf_icbl_host_z.csv`).
     host = pd.read_csv(HOST_Z, dtype={"sn": str}).set_index("sn")["z_host"]
     sample["z_source"] = np.where(sample["sn"].isin(host.index), "host", "bts")
+    sample.loc[sample["sn"].isin(ex["sn"]), "z_source"] = "host"
     sample["z_helio"] = sample["sn"].map(host).fillna(sample["z_helio"])
     sample["ebv_mw"] = ebv_mw(sample, os.path.join(args.out, "ebv_mw_irsa.csv"))
 
     rows, fails = [], []
     for s in sample.itertuples():
         try:
-            det = detections(fetch_lc(s.sn, cache, args.refresh), args.window)
+            lc = fetch_lc(s.sn, cache, args.refresh)
+            if s.sn in set(ex["sn"]):
+                lc = use_multisurvey_dubious(s.sn, cache)
+            det = detections(lc, args.window)
         except Exception as e:  # noqa: BLE001 - se registra y se sigue con el resto
             fails.append((s.sn, str(e)))
             continue

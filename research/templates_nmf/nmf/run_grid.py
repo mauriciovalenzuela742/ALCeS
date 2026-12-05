@@ -98,7 +98,8 @@ def _phot(path, survey, sample_name, extra=None):
     return d[cols + [c for c in ("type",) if c in d]]
 
 
-def load_class(cls, case, exclude=(), use_forced=True, clean_atlas=False, cut_uv=False):
+def load_class(cls, case, exclude=(), use_forced=True, clean_atlas=False, cut_uv=False,
+               use_osc=False):
     """Tabla larga de puntos (fotometría y, en el caso A, sintética) de una clase."""
     if cls == "snii":
         ph = _phot(os.path.join(OUT, "csp_snii", "photometry.csv"), "CSP", "csp_snii",
@@ -150,6 +151,10 @@ def load_class(cls, case, exclude=(), use_forced=True, clean_atlas=False, cut_uv
             # (i)PTF de Taddia+19 (`build_ptf_icbl.py`): Bgriz con resta de template, 2009-2017;
             # sin SN en común con ZTF (2018-) ni con CSP/CfA (hasta 2009).
             parts.append(_phot(ptf, "PTF", "ptf_icbl"))
+        osc = os.path.join(OUT, "osc_icbl", "photometry.csv")
+        if use_osc and os.path.exists(osc):
+            # Ic-BL del censo con fotometría publicada en OSC (`build_osc_icbl.py`, 2026-12-04).
+            parts.append(_phot(osc, "OSC", "osc_icbl"))
         ph = pd.concat(parts, ignore_index=True)
         sousa = os.path.join(OUT, "sousa_icbl", "photometry.csv")
         if os.path.exists(sousa):
@@ -516,6 +521,7 @@ def main(argv=None):
     ap.add_argument("--stretch-lim", type=float, nargs=2, default=(0.5, 2.0),
                     help="cotas del estiramiento por objeto")
     ap.add_argument("--clean-atlas", action="store_true", help="ver bad_atlas (2026-12-04)")
+    ap.add_argument("--osc", action="store_true", help="sumar las Ic-BL de build_osc_icbl.py")
     ap.add_argument("--cut-uv", action="store_true", help="aplicar UV_FROM_MJD (2026-12-04)")
     ap.add_argument("--normalize", choices=["none", "peak"], default="none")
     ap.add_argument("--kmax", type=int, default=6)
@@ -544,7 +550,7 @@ def main(argv=None):
         for case in args.cases:
             try:
                 ph = load_class(cls, case, args.exclude, use_forced=not args.no_forced,
-                                clean_atlas=args.clean_atlas, cut_uv=args.cut_uv)
+                                clean_atlas=args.clean_atlas, cut_uv=args.cut_uv, use_osc=args.osc)
             except NotImplementedError as e:
                 print(f"{cls} caso {case}: omitido ({e})")
                 continue

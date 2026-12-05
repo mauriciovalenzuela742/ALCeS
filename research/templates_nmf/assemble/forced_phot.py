@@ -59,6 +59,8 @@ from _common import RAW  # noqa: E402
 from mw_extinction import a_lambda  # noqa: E402
 
 ZTF_URL = "https://ztfweb.ipac.caltech.edu/cgi-bin/requestForcedPhotometry.cgi"
+ZTF_STATUS = "https://ztfweb.ipac.caltech.edu/cgi-bin/getForcedPhotometryRequests.cgi"
+ZTF_BASE = "https://ztfweb.ipac.caltech.edu"
 ZTF_AUTH = ("ztffps", "dontgocrazy!")  # credencial fija del servicio, publicada por IPAC
 ATLAS_URL = "https://fallingstar-data.com/forcedphot"
 # λ_eff en Å (SVO Filter Profile Service).
@@ -161,6 +163,67 @@ def submit_ztf(sample, email, userpass, max_jobs=100):
                      "time": time.strftime("%Y-%m-%dT%H:%M:%S")})
         time.sleep(1.0)
     return pd.DataFrame(done)
+
+
+def _ztf_get(url, secret=None, timeout=300):
+    auth = base64.b64encode(f"{ZTF_AUTH[0]}:{ZTF_AUTH[1]}".encode()).decode()
+    req = urllib.request.Request(url, headers={"Authorization": f"Basic {auth}"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as f:
+            return f.read().decode("utf-8", "replace")
+    except urllib.error.URLError as e:
+        # Sin la URL: la consulta de estado lleva la clave en la query.
+        raise RuntimeError(f"{type(e).__name__} {getattr(e, 'code', '')}") from None
+
+
+def ztf_status(email, userpass):
+    """Pedidos recientes de la cuenta (tabla HTML del servicio): reqId, ra, dec, rutas."""
+    q = urllib.parse.urlencode({"email": email, "userpass": userpass,
+                                "option": "All recent jobs", "action": "Query Database"})
+    return parse_status(_ztf_get(f"{ZTF_STATUS}?{q}"))
+
+
+def parse_status(html):
+    """Tabla HTML de getForcedPhotometryRequests.cgi -> DataFrame (una fila por pedido)."""
+    rows = []
+    for tr in re.findall(r"<tr>(.*?)</tr>", html, flags=re.S | re.I):
+        cells = [re.sub(r"<[^>]+>", "", c).strip() for c in re.findall(r"<td[^>]*>(.*?)</td>", tr, flags=re.S | re.I)]
+        if cells and cells[0].isdigit():
+            rows.append(cells)
+    head = re.findall(r"<th[^>]*>(.*?)</th>", html, flags=re.S | re.I)
+    head = [re.sub(r"<[^>]+>", "", h).strip() for h in head]
+    return pd.DataFrame(rows, columns=head[:len(rows[0])] if rows else head)
+
+
+def fetch_ztf(sample, email, userpass, out, max_sep=1.5):
+    """Baja las curvas terminadas y las asocia a cada SN por posición (≤ `max_sep` segundos de arco).
+    Si una SN tiene varios pedidos, queda el más reciente con curva. Escribe `<out>/<sn>.txt`."""
+    st = ztf_status(email, userpass)
+    cols = {c.lower(): c for c in st.columns}
+    lc_col = next(c for k, c in cols.items() if "lightcurve" in k)
+    ra, dec = st[cols["ra"]].astype(float).to_numpy(), st[cols["dec"]].astype(float).to_numpy()
+    rid = st[next(c for k, c in cols.items() if k.startswith("reqid"))].astype(int).to_numpy()
+    os.makedirs(out, exist_ok=True)
+    log = []
+    for s in sample.itertuples():
+        sep = 3600 * np.hypot((ra - s.ra) * np.cos(np.radians(s.dec)), dec - s.dec)
+        ok = np.flatnonzero((sep <= max_sep) & st[lc_col].str.endswith(".txt").to_numpy())
+        if ok.size == 0:
+            log.append({"sn": s.sn, "reqid": "", "status": "sin_curva"})
+            continue
+        i = ok[np.argmax(rid[ok])]
+        path = os.path.join(out, f"{s.sn}.txt")
+        if not os.path.exists(path):
+            try:
+                txt = _ztf_get(ZTF_BASE + st[lc_col].iloc[i])
+            except RuntimeError as e:
+                log.append({"sn": s.sn, "reqid": rid[i], "status": f"falla {e}"})
+                continue
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(txt)
+            time.sleep(0.5)
+        log.append({"sn": s.sn, "reqid": rid[i], "status": "ok"})
+    return pd.DataFrame(log), len(st)
 
 
 # ------------------------------------------------------------------------------- ATLAS
@@ -270,14 +333,17 @@ def build(sample, raw):
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["submit-ztf", "fetch-atlas", "build"])
+    ap.add_argument("cmd", choices=["submit-ztf", "fetch-ztf", "fetch-atlas", "build"])
     ap.add_argument("--sample", default=os.path.join(HERE, "out", "ztf_icbl", "sample.csv"))
+    ap.add_argument("--only", nargs="*", default=None, help="submit-ztf: solo estas SN")
     ap.add_argument("--min-points", type=int, default=15,
                     help="solo pedir SN con al menos estos puntos de alertas")
     args = ap.parse_args(argv)
     out_dir = os.path.dirname(args.sample)
     sample = pd.read_csv(args.sample, dtype={"sn": str})
     todo = sample[sample["n_phot"].fillna(0) >= args.min_points]
+    if args.only:
+        todo = sample[sample["sn"].isin(args.only)]
 
     if args.cmd == "submit-ztf":
         log = submit_ztf(todo, _env("ZTF_FPS_EMAIL"), _env("ZTF_FPS_USERPASS"))
@@ -285,6 +351,11 @@ def main(argv=None):
         log.to_csv(path, mode="a", header=not os.path.exists(path), index=False)
         print(f"{int(log['submitted'].sum())} pedidos a ZTF FPS; los resultados llegan por correo: "
               f"guardar cada tabla como catalog/objects/raw/ztf_fps/<oid>.txt")
+    elif args.cmd == "fetch-ztf":
+        log, n = fetch_ztf(sample, _env("ZTF_FPS_EMAIL"), _env("ZTF_FPS_USERPASS"),
+                           os.path.join(RAW, "ztf_fps"))
+        log.to_csv(os.path.join(out_dir, "ztf_fps_fetched.csv"), index=False)
+        print(f"{n} pedidos en la cuenta; {log['status'].value_counts().to_dict()}")
     elif args.cmd == "fetch-atlas":
         d = os.path.join(RAW, "atlas_fp")
         os.makedirs(d, exist_ok=True)
