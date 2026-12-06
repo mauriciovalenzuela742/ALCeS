@@ -38,7 +38,9 @@ import photcv  # noqa: E402
 import wnmf  # noqa: E402
 from distances import lnu_factor  # noqa: E402
 
-OUT = os.path.join(ASSEMBLE, "out")
+# Tablas de entrada; TEMPLATES_NMF_IN apunta a una copia congelada (p. ej. el holdout, 2026-12-06,
+# mientras otra cadena reescribe assemble/out).
+OUT = os.environ.get("TEMPLATES_NMF_IN", os.path.join(ASSEMBLE, "out"))
 L_UNIT = 1e27            # L_nu en unidades de 1e27 erg/s/Hz
 ERR_FLOOR_MAG = 0.03     # piso de calibración fotométrica, en cuadratura
 # Rango del template (2026-12-02: toda la investigación en 1600–11 000 Å en reposo). Entran las
@@ -495,7 +497,8 @@ def plot(H, good, grid, out, variant):
 
 
 # ------------------------------------------------------------------------------------ main
-def main(argv=None):
+def build_parser():
+    """Opciones de la grilla; `holdout.py` las reutiliza para evaluar con la misma configuración."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--classes", nargs="+", default=["snii", "sesn"])
     ap.add_argument("--variants", nargs="+", default=list(peakmod.VARIANTS))
@@ -540,7 +543,16 @@ def main(argv=None):
     ap.add_argument("--obj-weight-cap", type=float, default=5.0)
     ap.add_argument("--alphas", type=float, nargs="+", default=[0.01, 0.1])
     ap.add_argument("--out", default=os.path.join(HERE, "out", "grid"))
-    args = ap.parse_args(argv)
+    return ap
+
+
+def make_grid(args):
+    return (np.arange(args.t_min, args.t_max + 1e-9, args.dt),
+            np.geomspace(args.wave_min, args.wave_max, args.n_wave))
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
 
     grid = (np.arange(args.t_min, args.t_max + 1e-9, args.dt),
             np.geomspace(args.wave_min, args.wave_max, args.n_wave))
