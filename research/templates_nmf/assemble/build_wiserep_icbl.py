@@ -264,6 +264,8 @@ def icbl_objects(out_dir):
     load("ptf_icbl", ["photometry.csv"])
     load("csp_sesn", ["photometry.csv"], type_filter=True)
     load("cfa_sesn", ["photometry.csv"], type_filter=True)
+    if os.path.exists(os.path.join(out_dir, "osc_icbl", "sample.csv")):
+        load("osc_icbl", ["photometry.csv"])  # Ic-BL del censo con fotometría de OSC (2026-12-05)
     return pd.DataFrame(objs), phot
 
 
