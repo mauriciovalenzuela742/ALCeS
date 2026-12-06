@@ -14,6 +14,8 @@ Fuentes:
     flujos negativos);
   * detecciones de alertas de ALeRCE g, r (isdiffpos=1, no dubious) y
   * no detecciones de ALeRCE (diffmaglim, 5σ) como flujo 0 ± lim/5,
+  * ZTF FPS g, r (mismo archivo, survey ZTF; 2026-12-05): donde existe reemplaza a las alertas y
+    no detecciones de esa banda, y puede adelantar la primera detección como ATLAS,
   con F_b(t) = A_b (t − t_exp)² para t > t_exp y 0 antes (A_b ≥ 0 libre por banda). Se usan las
   épocas desde 30 d antes de la primera detección hasta que la banda llega al 50% de su máximo
   observado (la misma parte de la curva que reemplaza el exportador). χ²(t_exp) en una grilla de
@@ -115,7 +117,8 @@ def first_detection(d, t_alert):
     días de la alerta y sigue una racha (≥ 2 puntos de ATLAS hasta la alerta, ≥ 60% con
     S/N ≥ 3). Sin la racha, un punto suelto a 5σ (frecuente en ATLAS) adelantaba la primera
     detección 20–50 d en 2026-12-02."""
-    a = d[(d["kind"] == "atlas") & (d["mjd"] >= t_alert - EARLY_MAX) & (d["mjd"] < t_alert)]
+    a = d[d["kind"].isin(["atlas", "ztffp"]) & (d["mjd"] >= t_alert - EARLY_MAX)
+          & (d["mjd"] < t_alert)]
     a = a.sort_values("mjd")
     snr = (a["flux"] / a["err"]).to_numpy()
     t = a["mjd"].to_numpy()
@@ -210,11 +213,17 @@ def main(argv=None):
             if os.path.exists(path):
                 parts.append(alerce_points(path, t_first))
             if not forced.empty:
-                f = forced[(forced["sn"] == o.sn) & (forced["survey"] == "ATLAS")]
+                f = forced[forced["sn"] == o.sn]
                 f = f[(f["mjd"] > t_first - PRE - 1) & (f["mjd"] < t_first + 200)]
-                parts.append(pd.DataFrame({"mjd": f["mjd"], "band": f["band"],
-                                           "flux": f["fnu_ujy"], "err": f["fnu_err_ujy"],
-                                           "kind": "atlas"}))
+                # ZTF FPS (2026-12-05): en sus bandas reemplaza a las alertas (detecciones y
+                # límites) con flujo medido en todas las épocas, también antes de la alerta.
+                fz = f[f["survey"] == "ZTF"]
+                if parts and not fz.empty:
+                    parts[0] = parts[0][~parts[0]["band"].isin(set(fz["band"]))]
+                for kind, g in (("atlas", f[f["survey"] == "ATLAS"]), ("ztffp", fz)):
+                    parts.append(pd.DataFrame({"mjd": g["mjd"], "band": g["band"],
+                                               "flux": g["fnu_ujy"], "err": g["fnu_err_ujy"],
+                                               "kind": kind}))
             parts = [p for p in parts if not p.empty]
             if parts:
                 d = pd.concat(parts, ignore_index=True)
@@ -227,7 +236,7 @@ def main(argv=None):
         r["t_rise_rest"] = (t_peak - r["t_exp_mjd"]) / (1 + z)
         rows.append(r)
     res = pd.DataFrame(rows)
-    res.to_csv(os.path.join(args.out, "explosion.csv"), index=False, float_format="%.6g")
+    res.to_csv(os.path.join(args.out, "explosion.csv"), index=False, float_format="%.10g")
 
     print(res.groupby(["survey", "method"]).size().to_string())
     ok = res[res["method"].isin(["fit", "taddia19", "cota"]) & np.isfinite(res["t_rise_rest"])]
