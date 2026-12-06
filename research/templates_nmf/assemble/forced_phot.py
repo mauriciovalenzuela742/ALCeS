@@ -141,7 +141,14 @@ def process_ztf(t, t_first_mjd):
                      "n_baseline": nb, "baseline_ok": nb >= MIN_BASE, "err_scale": scale})
     if not rows:
         return pd.DataFrame(), pd.DataFrame(summ)
-    return pd.concat(rows, ignore_index=True), pd.DataFrame(summ)
+    # Campos sin línea base (< MIN_BASE épocas sin SN; suelen ser campos secundarios con pocas
+    # épocas): se descartan si la misma banda tiene otro campo con línea base (2026-12-05).
+    sm = pd.DataFrame(summ)
+    ok_band = set(sm.loc[sm["baseline_ok"], "band"])
+    sm["used"] = sm["baseline_ok"] | ~sm["band"].isin(ok_band)
+    keep = {(r.band, r.field) for r in sm[sm["used"]].itertuples()}
+    rows = [r for r in rows if (r["band"].iloc[0], r["field"].iloc[0]) in keep]
+    return pd.concat(rows, ignore_index=True), sm
 
 
 def submit_ztf(sample, email, userpass, max_jobs=100):
@@ -195,7 +202,7 @@ def parse_status(html):
     return pd.DataFrame(rows, columns=head[:len(rows[0])] if rows else head)
 
 
-def fetch_ztf(sample, email, userpass, out, max_sep=1.5):
+def fetch_ztf(sample, email, userpass, out, max_sep=0.5):
     """Baja las curvas terminadas y las asocia a cada SN por posición (≤ `max_sep` segundos de arco).
     Si una SN tiene varios pedidos, queda el más reciente con curva. Escribe `<out>/<sn>.txt`."""
     st = ztf_status(email, userpass)
@@ -264,16 +271,28 @@ def atlas_token(user, password):
     return json.loads(txt)["token"]
 
 
-def atlas_fetch(token, ra, dec, mjd_min, mjd_max, poll=10.0):
-    st, txt = _atlas("POST", f"{ATLAS_URL}/queue/", token,
-                     {"ra": ra, "dec": dec, "mjd_min": mjd_min, "mjd_max": mjd_max})
-    task = json.loads(txt)["url"]
-    while True:
-        _, txt = _atlas("GET", task, token)
-        info = json.loads(txt)
-        if info.get("finishtimestamp"):
-            break
-        time.sleep(poll)
+def atlas_fetch(token, ra, dec, mjd_min, mjd_max, poll=10.0, max_wait=1200.0, tries=2):
+    """Pide y espera la curva. Si una tarea no termina en `max_wait` s (el 2026-12-05 una quedó
+    colgada sin `finishtimestamp`), se borra y se pide de nuevo, hasta `tries` veces."""
+    for k in range(tries):
+        st, txt = _atlas("POST", f"{ATLAS_URL}/queue/", token,
+                         {"ra": ra, "dec": dec, "mjd_min": mjd_min, "mjd_max": mjd_max})
+        task = json.loads(txt)["url"]
+        t0 = time.time()
+        while time.time() - t0 < max_wait:
+            _, txt = _atlas("GET", task, token)
+            info = json.loads(txt)
+            if info.get("finishtimestamp"):
+                break
+            time.sleep(poll)
+        else:
+            _atlas("DELETE", task, token)
+            print(f"  ATLAS: tarea sin terminar en {max_wait:.0f} s; intento {k + 1}/{tries}",
+                  flush=True)
+            continue
+        break
+    else:
+        raise TimeoutError(f"ATLAS no terminó en {tries} intentos")
     result = info.get("result_url")
     out = _atlas("GET", result, token)[1] if result else ""
     _atlas("DELETE", task, token)
@@ -376,8 +395,8 @@ def main(argv=None):
             print(f"ATLAS {s.sn}: {max(txt.count(chr(10)) - 1, 0)} épocas", flush=True)
     else:
         ph, sm = build(sample, RAW)
-        ph.to_csv(os.path.join(out_dir, "photometry_forced.csv"), index=False, float_format="%.6g")
-        sm.to_csv(os.path.join(out_dir, "forced_summary.csv"), index=False, float_format="%.6g")
+        ph.to_csv(os.path.join(out_dir, "photometry_forced.csv"), index=False, float_format="%.10g")
+        sm.to_csv(os.path.join(out_dir, "forced_summary.csv"), index=False, float_format="%.10g")
         n = ph["sn"].nunique() if not ph.empty else 0
         print(f"fotometría forzada de {n} SN ({len(ph)} puntos) -> {out_dir}")
     return 0

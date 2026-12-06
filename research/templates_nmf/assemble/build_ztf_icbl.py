@@ -94,6 +94,18 @@ def detections(lc, window):
     return d[["mjd", "fid", "mag", "e_mag"]].sort_values("mjd")
 
 
+def alerce_position(lc):
+    """Posición mediana (ra, dec, n) de las detecciones positivas y no dudosas de ALeRCE; con todas
+    las detecciones si no queda ninguna. Las de `ztf_bts.csv` vienen redondeadas a 3 decimales
+    (hasta ~1.8″ de desfase), y la fotometría forzada pedida ahí pierde flujo (2026-12-05)."""
+    d = pd.DataFrame(lc.get("detections", []))
+    if d.empty or not {"ra", "dec"} <= set(d.columns):
+        return np.nan, np.nan, 0
+    g = d[(d["isdiffpos"] == 1) & (~d["dubious"].astype(bool))].dropna(subset=["ra", "dec"])
+    g = g if len(g) else d.dropna(subset=["ra", "dec"])
+    return float(np.median(g["ra"])), float(np.median(g["dec"])), len(g)
+
+
 def to_rows(sn, z, ebv, det):
     rows = []
     for r in det.itertuples():
@@ -134,7 +146,7 @@ def main(argv=None):
     sample["z_helio"] = sample["sn"].map(host).fillna(sample["z_helio"])
     sample["ebv_mw"] = ebv_mw(sample, os.path.join(args.out, "ebv_mw_irsa.csv"))
 
-    rows, fails = [], []
+    rows, fails, pos = [], [], {}
     for s in sample.itertuples():
         try:
             lc = fetch_lc(s.sn, cache, args.refresh)
@@ -144,13 +156,24 @@ def main(argv=None):
         except Exception as e:  # noqa: BLE001 - se registra y se sigue con el resto
             fails.append((s.sn, str(e)))
             continue
+        pos[s.sn] = alerce_position(lc)
         if not det.empty and np.isfinite(s.z_helio):
             rows += to_rows(s.sn, s.z_helio, s.ebv_mw, det)
     phot = pd.DataFrame(rows)
-    phot.to_csv(os.path.join(args.out, "photometry.csv"), index=False, float_format="%.6g")
+    # %.10g: con %.6g el MJD quedaba en 0.1 d y ra/dec en 3 decimales.
+    phot.to_csv(os.path.join(args.out, "photometry.csv"), index=False, float_format="%.10g")
 
     g = phot.groupby("sn")
     sample = sample.set_index("sn")
+    # Posición: mediana de ALeRCE (la de BTS/censo queda en ra_cat, dec_cat; sep_cat en ″).
+    p = pd.DataFrame.from_dict(pos, orient="index", columns=["ra_alerce", "dec_alerce", "n_pos"])
+    sample["ra_cat"], sample["dec_cat"] = sample["ra"], sample["dec"]
+    has = p.index[p["n_pos"] > 0]
+    sample.loc[has, "ra"] = p.loc[has, "ra_alerce"]
+    sample.loc[has, "dec"] = p.loc[has, "dec_alerce"]
+    sample["sep_cat"] = 3600 * np.hypot((sample["ra"] - sample["ra_cat"])
+                                        * np.cos(np.radians(sample["dec"])),
+                                        sample["dec"] - sample["dec_cat"])
     sample["n_phot"] = g.size()
     sample["bands"] = g["band"].agg(lambda b: ";".join(sorted(set(b))))
     sample["n_nights"] = g["mjd"].agg(lambda m: np.unique(np.floor(m + 0.5)).size)
@@ -159,7 +182,7 @@ def main(argv=None):
     sample["mjd_peak_r"] = r.loc[r.groupby("sn")["fnu_ujy"].idxmax()].set_index("sn")["mjd"]
     sample["rise_d"] = sample["mjd_peak_r"] - sample["first_det_mjd"]
     sample.reset_index().to_csv(os.path.join(args.out, "sample.csv"), index=False,
-                                float_format="%.6g")
+                                float_format="%.10g")
     ok = sample["n_phot"].fillna(0) >= 15
     print(f"{len(sample)} Ic-BL; {int(sample['n_phot'].notna().sum())} con detecciones; "
           f"{int(ok.sum())} con ≥15 puntos; {int((ok & (sample['rise_d'] > 0)).sum())} con subida "

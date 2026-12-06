@@ -57,6 +57,17 @@ def test_ztf_sin_linea_base_suficiente(tmp_path):
     t = t[t["jd"] > mjd_first + 2400000.5 - 60]  # sin épocas viejas
     _, s = F.process_ztf(t, mjd_first)
     assert not s["baseline_ok"].any() and (s["baseline"] == 0).all()
+    assert s["used"].all()                   # sin otro campo en la banda, se conserva
+
+
+def test_ztf_descarta_campo_sin_linea_base_si_hay_otro(tmp_path):
+    p, mjd_first = _ztf_table(tmp_path)
+    t = F.read_ztf_fps(p)
+    extra = t[t["jd"] > mjd_first + 2400000.5].head(5).assign(field=700)  # campo secundario
+    d, s = F.process_ztf(pd.concat([t, extra], ignore_index=True), mjd_first)
+    assert set(s["field"]) == {600, 700}
+    assert s.set_index("field")["used"].to_dict() == {600: True, 700: False}
+    assert set(d["field"]) == {600} and len(d) == 59
 
 
 def test_atlas_filtra_y_promedia_por_noche():
