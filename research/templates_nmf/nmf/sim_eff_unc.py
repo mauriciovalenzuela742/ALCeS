@@ -49,22 +49,45 @@ def per_sed(d):
     return t.groupby("sed")["det"].agg(n="size", k="sum").reset_index()
 
 
-def sed_bootstrap(tab, n_boot=5000, seed=0):
-    """Eficiencias bootstrap: SED remuestreadas con reemplazo, cada una con su n y su k."""
+def sed_bootstrap(tab, n_boot=5000, seed=0, w=None):
+    """Eficiencias bootstrap: SED remuestreadas con reemplazo. Sin `w`, cada SED pesa lo que generó
+    (eficiencia = Σk/Σn); con `w` (peso de biblioteca por fila de `tab`), eficiencia = Σ w e / Σ w
+    con e = k/n de cada SED: la reponderación exacta de la simulación a otros pesos de biblioteca."""
     rng = np.random.default_rng(seed)
     n, k = tab["n"].to_numpy(float), tab["k"].to_numpy(float)
     idx = rng.integers(0, len(tab), size=(n_boot, len(tab)))
-    return k[idx].sum(axis=1) / n[idx].sum(axis=1)
+    if w is None:
+        return k[idx].sum(axis=1) / n[idx].sum(axis=1)
+    w = np.asarray(w, float)
+    e = k / n
+    return (w[idx] * e[idx]).sum(axis=1) / w[idx].sum(axis=1)
 
 
-def summarize(dumps, labels, ref=None, n_boot=5000, seed=0):
+def read_weights(path, tab):
+    """Pesos por SED (CSV index,weight) alineados con `tab`; SED sin peso -> 0."""
+    if path in (None, "", "-"):
+        return None
+    w = pd.read_csv(path).set_index("index")["weight"]
+    return tab["sed"].map(w).fillna(0.0).to_numpy(float)
+
+
+def summarize(dumps, labels, ref=None, n_boot=5000, seed=0, weights=None):
     rows, boots = [], {}
-    for path, lab in zip(dumps, labels):
+    weights = weights or [None] * len(dumps)
+    for path, lab, wpath in zip(dumps, labels, weights):
         d = read_dump(path)
         tab = per_sed(d)
+        w = read_weights(wpath, tab)
         n, k = int(tab["n"].sum()), int(tab["k"].sum())
         lo, hi = wilson(k, n)
-        b = sed_bootstrap(tab, n_boot, seed)
+        if w is not None:                     # reponderada: Wilson no aplica; error binomial
+            e = tab["k"].to_numpy(float) / tab["n"].to_numpy(float)
+            eff = float((w * e).sum() / w.sum())
+            se = float(np.sqrt((w ** 2 * e * (1 - e) / tab["n"].to_numpy(float)).sum()) / w.sum())
+            lo, hi = eff - 1.96 * se, eff + 1.96 * se
+            k = eff * n                       # para que eficiencia_% sea la reponderada
+            tab = tab.assign(k=e * w / w.sum() * n)   # contribución a las detecciones
+        b = sed_bootstrap(per_sed(d), n_boot, seed, w)
         boots[lab] = b
         # cuánto depende el total de pocas SN
         top = tab.assign(share=tab["k"] / max(k, 1)).sort_values("share", ascending=False)
@@ -95,6 +118,8 @@ def main(argv=None):
     ap.add_argument("--dump", nargs="+", required=True)
     ap.add_argument("--label", nargs="+", required=True)
     ap.add_argument("--ref", default=None)
+    ap.add_argument("--sed-weights", nargs="+", default=None,
+                    help="un CSV index,weight por --dump ('-' = pesos de la simulación)")
     ap.add_argument("--n-boot", type=int, default=5000)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--title", default="")
@@ -102,7 +127,9 @@ def main(argv=None):
     a = ap.parse_args(argv)
     if len(a.dump) != len(a.label):
         sys.exit("--dump y --label deben tener el mismo largo")
-    res, diffs = summarize(a.dump, a.label, a.ref, a.n_boot, a.seed)
+    if a.sed_weights and len(a.sed_weights) != len(a.dump):
+        sys.exit("--sed-weights debe tener un valor por --dump")
+    res, diffs = summarize(a.dump, a.label, a.ref, a.n_boot, a.seed, a.sed_weights)
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     with open(a.out, "w", encoding="utf-8") as f:
         f.write(f"# Eficiencia con incertidumbre {a.title}\n\n")

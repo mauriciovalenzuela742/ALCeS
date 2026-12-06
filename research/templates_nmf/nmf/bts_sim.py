@@ -70,8 +70,24 @@ def sed_path(sed_dir, fn):
     return p if os.path.exists(p) else p + ".gz"
 
 
-def peak_table(phases, lam, flux, filters, zgrid=ZGRID):
-    """(m_r pico, m_g pico, g − r en el pico de r) sin el término de distancia, por z."""
+def sampled_peak(phases, mag, step, n_off=8):
+    """Pico visto con un muestreo regular de paso `step` (días en reposo), promediado sobre la fase
+    inicial: la detección más brillante de un survey con esa cadencia, no el máximo verdadero."""
+    ok = np.isfinite(mag)
+    if ok.sum() < 2:
+        return np.nan
+    ph, m = phases[ok], mag[ok]
+    peaks = []
+    for off in np.arange(n_off) * step / n_off:
+        s = np.arange(ph[0] + off, ph[-1], step)
+        if s.size:
+            peaks.append(np.interp(s, ph, m).min())
+    return float(np.mean(peaks)) if peaks else np.nan
+
+
+def peak_table(phases, lam, flux, filters, zgrid=ZGRID, cadence=0.0):
+    """(m_r pico, m_g pico, g − r en el pico de r) sin el término de distancia, por z. Con
+    `cadence` > 0 (días en el marco observado) los picos son los de un muestreo con esa cadencia."""
     out = np.full((3, zgrid.size), np.nan)
     for i, z in enumerate(zgrid):
         mr = SP.ab_mags(lam, flux, *filters["r"], z=z)
@@ -79,11 +95,15 @@ def peak_table(phases, lam, flux, filters, zgrid=ZGRID):
         if not np.isfinite(mr).any():
             continue
         j = int(np.nanargmin(mr))
-        out[:, i] = mr[j], np.nanmin(mg) if np.isfinite(mg).any() else np.nan, mg[j] - mr[j]
+        pr, pg = mr[j], np.nanmin(mg) if np.isfinite(mg).any() else np.nan
+        if cadence > 0:
+            step = cadence / (1.0 + z)
+            pr, pg = sampled_peak(phases, mr, step), sampled_peak(phases, mg, step)
+        out[:, i] = pr, pg, mg[j] - mr[j]
     return out
 
 
-def load_library(sed_dir, include, filters, zgrid=ZGRID):
+def load_library(sed_dir, include, filters, zgrid=ZGRID, cadence=0.0):
     lib = read_include(include)
     files = read_list(sed_dir)
     params = os.path.join(sed_dir, "params.csv")
@@ -94,7 +114,7 @@ def load_library(sed_dir, include, filters, zgrid=ZGRID):
     tabs = []
     for idx in lib["index"]:
         ph, lam, fl = E.read_sed(sed_path(sed_dir, files[idx]))
-        tabs.append(peak_table(ph, lam, fl, filters, zgrid))
+        tabs.append(peak_table(ph, lam, fl, filters, zgrid, cadence))
     return lib, np.array(tabs)                       # (n_sed, 3, n_z)
 
 
@@ -110,8 +130,10 @@ def draw_z(n, rng, zmin=ZGRID[0], zmax=ZGRID[-1], alpha=2.7):
     return np.interp(rng.random(n) * cdf[-1], cdf, zf)
 
 
-def simulate(lib, tabs, weights, n, rng, mw=None, zgrid=ZGRID, mlim=MLIM_BTS, alpha=2.7):
-    """Eventos generados (todos) con la marca `sel` del corte de BTS."""
+def simulate(lib, tabs, weights, n, rng, mw=None, zgrid=ZGRID, mlim=MLIM_BTS, alpha=2.7,
+             clip=3.0):
+    """Eventos generados (todos) con la marca `sel` del corte de BTS. MAGSMEAR es una dispersión
+    gaussiana coherente recortada a ±`clip` σ, como SIGMACLIP_MAGSMEAR de SNANA (snlc_sim.c)."""
     w = np.asarray(weights, float)
     j = rng.choice(len(lib), size=n, p=w / w.sum())
     z = draw_z(n, rng, zgrid[0], zgrid[-1], alpha)
@@ -120,7 +142,13 @@ def simulate(lib, tabs, weights, n, rng, mw=None, zgrid=ZGRID, mlim=MLIM_BTS, al
     k = np.clip(np.searchsorted(zgrid, z) - 1, 0, zgrid.size - 2)
     f = (z - zgrid[k]) / (zgrid[k + 1] - zgrid[k])
     v = tabs[j, :, k] * (1 - f[:, None]) + tabs[j, :, k + 1] * f[:, None]   # (n, 3)
-    dm = lib["magoff"].to_numpy()[j] + rng.normal(0.0, 1.0, n) * lib["magsmear"].to_numpy()[j]
+    g = rng.normal(0.0, 1.0, n)
+    if clip:
+        bad = np.abs(g) > clip
+        while bad.any():                                    # redibuja fuera de ±clip (truncada)
+            g[bad] = rng.normal(0.0, 1.0, bad.sum())
+            bad = np.abs(g) > clip
+    dm = lib["magoff"].to_numpy()[j] + g * lib["magsmear"].to_numpy()[j]
     a_g = a_r = np.zeros(n)
     if mw is not None and len(mw):
         pick = rng.integers(0, len(mw), n)
@@ -205,6 +233,9 @@ def main(argv=None):
     ap.add_argument("--alpha", type=float, default=2.7)
     ap.add_argument("--mlim", type=float, default=MLIM_BTS)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--cadence", type=float, default=0.0,
+                    help="días (observador) entre visitas por banda; 0 = pico verdadero")
+    ap.add_argument("--clip", type=float, default=3.0, help="recorte de MAGSMEAR en σ (SNANA: 3)")
     ap.add_argument("--out", required=True)
     a = ap.parse_args(argv)
     os.makedirs(a.out, exist_ok=True)
@@ -220,11 +251,11 @@ def main(argv=None):
     for label, sed_dir, include, mode in a.lib:
         key = (sed_dir, include)
         if key not in cache:
-            cache[key] = load_library(sed_dir, include, filters)
+            cache[key] = load_library(sed_dir, include, filters, cadence=a.cadence)
         lib, tabs = cache[key]
         w = library_weights(lib, mode, objects, bts_names)
         sim = simulate(lib, tabs, w, a.n, np.random.default_rng(a.seed), mw, mlim=a.mlim,
-                       alpha=a.alpha)
+                       alpha=a.alpha, clip=a.clip)
         s = sim[sim["sel"]]
         s.sample(min(len(s), 20000), random_state=0).to_csv(
             os.path.join(a.out, f"sim_{label}.csv"), index=False, float_format="%.5g")

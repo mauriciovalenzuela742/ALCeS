@@ -25,6 +25,22 @@ def test_bootstrap_de_sed_refleja_dispersion_entre_sed():
     assert abs(b.mean() - 0.05) < 0.005 and b.std() > 0.03
 
 
+def test_reponderacion_por_sed(tmp_path):
+    tab = pd.DataFrame({"sed": [1, 2], "n": [1000, 1000], "k": [100, 0]})
+    b = S.sed_bootstrap(tab, 10, w=np.array([3.0, 1.0]))      # e = 0.1 y 0
+    assert set(np.round(b, 6)) <= {0.0, 0.075, 0.1}
+    lines = ["VARNAMES: CID SIM_SEARCHEFF_MASK NON1A_INDEX"]
+    lines += [f"SN: {i} {1 if i < 100 else 0} 1" for i in range(1000)]
+    lines += [f"SN: {1000 + i} 0 2" for i in range(1000)]
+    p = tmp_path / "w.DUMP"
+    p.write_text("\n".join(lines) + "\n")
+    wf = tmp_path / "w.csv"
+    wf.write_text("index,weight\n1,3\n2,1\n")
+    res, _ = S.summarize([str(p), str(p)], ["sim", "rep"], weights=["-", str(wf)], n_boot=100)
+    assert np.isclose(res["eficiencia_%"].iloc[0], 5.0)       # pesos de la simulación
+    assert np.isclose(res["eficiencia_%"].iloc[1], 7.5)       # 3:1 -> 0.75·10 %
+
+
 def test_dump_y_resumen(tmp_path):
     lines = ["VARNAMES: CID SIM_SEARCHEFF_MASK NON1A_INDEX ZCMB"]
     rng = np.random.default_rng(1)

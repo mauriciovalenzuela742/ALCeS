@@ -47,6 +47,21 @@ def test_corte_de_magnitud_y_m_recuperado(tmp_path):
     assert resid.mean() < 0.5                     # sesgo de Malmquist: las seleccionadas brillan más
 
 
+def test_pico_muestreado_es_mas_debil_y_converge():
+    ph = np.arange(-20.0, 40.0, 1.0)
+    m = 0.05 * np.abs(ph)                                    # pico en 0, 0.05 mag/día
+    assert abs(B.sampled_peak(ph, m, 0.01)) < 1e-3
+    p3 = B.sampled_peak(ph, m, 3.0)
+    assert 0.0 < p3 <= 0.05 * 1.5 + 1e-9                     # a lo más medio paso del pico
+
+
+def test_magsmear_recortado(tmp_path):
+    lib, tabs = _library(tmp_path, magsmear=1.0)
+    sim = B.simulate(lib, tabs, [1.0], 50000, np.random.default_rng(1), clip=3.0)
+    resid = sim["M_r"] + 2.5 * np.log10(1 + sim["z"]) - M_ABS
+    assert resid.abs().max() <= 3.0 + 1e-6
+
+
 def test_pesos_nobts_quitan_sed(tmp_path):
     lib = pd.DataFrame({"name": ["ZTF1", "PTF2"], "wgt": [0.5, 0.5]})
     w = B.library_weights(lib, "wgt-nobts", bts_names={"ZTF1"})
