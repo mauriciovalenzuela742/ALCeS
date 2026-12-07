@@ -88,6 +88,60 @@ def test_khakpash_recupera_amplitud_y_desplazamiento():
     assert holdout.khakpash_residuals(tmpl, pts) is None
 
 
+def test_particion_igual_en_tabla_y_en_puntos_alineados():
+    rng = np.random.default_rng(2)
+    mjd = np.round(rng.uniform(59000, 59060, 40), 1)
+    mjd[5] = mjd[6]                                       # empate en el tiempo
+    band = np.array(["ztfg", "ztfr"])[rng.integers(0, 2, 40)]
+    band[5] = band[6]
+    flux = rng.uniform(10, 100, 40)
+    a = holdout.split_tb(mjd, band, flux)
+    # τ monótona en mjd (estiramiento distinto antes y después), L = flujo × constante
+    tau = (mjd - 59030.0) / 1.05
+    tau = np.where(tau < 0, tau / 0.8, tau / 1.3)
+    b = holdout.split_tb(tau, band, 3.7 * flux)
+    assert (a == b).all()
+
+
+def test_drop_test_rows_solo_quita_fotometria_de_prueba():
+    ph = pd.DataFrame({"sn": ["A"] * 6 + ["B"] * 3,
+                       "mjd": [1, 2, 3, 4, 2, 2, 1, 2, 3.0],
+                       "band": ["g", "g", "g", "g", "spec", "spec", "r", "r", "r"],
+                       "fnu_ujy": [1, 2, 3, 4, 5, 6, 1, 2, 3.0],
+                       "origin": ["phot"] * 4 + ["spec"] * 2 + ["phot"] * 3})
+    out = holdout.drop_test_rows(ph)
+    assert (out["origin"] == "spec").sum() == 2
+    assert list(out.loc[out["sn"] == "A", "mjd"].iloc[:2]) == [1, 3]
+    assert list(out.loc[out["sn"] == "B", "mjd"]) == [1, 3]
+
+
+def test_ccm_valores_de_referencia():
+    r = holdout.ccm_alav(np.array([4400.0, 5500.0, 9000.0]))
+    assert abs(r[1] - 1.0) < 0.02 and 1.25 < r[0] < 1.4 and 0.4 < r[2] < 0.55
+
+
+def test_libertad_comun_recupera_corrimiento_estiramiento_y_polvo():
+    lnw, t, Hf = _grid_and_basis()
+    rng = np.random.default_rng(4)
+    n = 80
+    tau = rng.uniform(-20, 70, n)
+    pts = {"t": tau, "lnw": rng.choice(lnw[1:-1], n),
+           "band": np.array(["g", "r", "i"])[rng.integers(0, 3, n)]}
+    dt, sr, sd, ebv = 2.0, 0.85, 1.2, 0.2
+    tt = np.where(tau - dt < 0, (tau - dt) / sr, (tau - dt) / sd)
+    A, ok = holdout.photcv.interp_components(Hf, lnw, t, pts["lnw"], tt)
+    red = 10 ** (-0.4 * 3.1 * ebv * holdout.ccm_alav(np.exp(pts["lnw"])))
+    pts["y"] = (A @ np.array([2.0, 0.5])) * red
+    pts["err"] = 1e-3 * pts["y"].max() * np.ones(n)
+    keep = ok & (pts["y"] > 0)
+    pts = {k: v[keep] for k, v in pts.items()}
+    d = holdout.free_residuals(Hf, lnw, t, pts)
+    assert d is not None
+    assert (d["free_dt"].iloc[0], d["free_sr"].iloc[0], d["free_sd"].iloc[0],
+            d["free_ebv"].iloc[0]) == (dt, sr, sd, ebv)
+    assert np.abs(holdout.to_mag(d)["dmag"]).max() < 0.01
+
+
 def test_to_mag_filtra_snr_y_modelo_no_positivo():
     d = pd.DataFrame({"y": [10.0, 10.0, 1.0, 10.0], "err": [1.0, 1.0, 1.0, 1.0],
                       "model": [10.0, 0.0, 1.0, 20.0], "t": [0.0, 0.0, 0.0, 50.0]})

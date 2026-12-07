@@ -87,11 +87,13 @@ def fixed_stretch(objs, info, rise, lim=(0.5, 2.0)):
 
 
 # ------------------------------------------------------------------------------- residuos
-def test_residuals(Hf, lnw_grid, t_grid, pts, single=False, min_fit=3, min_test=3):
+def test_residuals(Hf, lnw_grid, t_grid, pts, single=False, min_fit=3, min_test=3, fit=None):
     """Puntos de prueba con su modelo. Con `single`, cada componente se prueba sola (amplitud
-    libre) y queda la de menor χ² en la mitad de ajuste: "la mejor SED" de una biblioteca."""
+    libre) y queda la de menor χ² en la mitad de ajuste: "la mejor SED" de una biblioteca.
+    `fit`: máscara de la mitad de ajuste (por defecto `photcv.split_points`)."""
     A, ok = photcv.interp_components(Hf, lnw_grid, t_grid, pts["lnw"], pts["t"])
-    fit = photcv.split_points(pts["t"], pts["band"])
+    if fit is None:
+        fit = photcv.split_points(pts["t"], pts["band"])
     a, b = ok & fit, ok & ~fit
     k_need = 1 if single else Hf.shape[0]
     if a.sum() < max(min_fit, k_need) or b.sum() < min_test:
@@ -205,12 +207,13 @@ def load_khakpash(path, sntype="Ic-bl"):
     return out
 
 
-def khakpash_residuals(tmpl, pts, shifts=KH_SHIFTS, min_fit=3, min_test=3):
+def khakpash_residuals(tmpl, pts, shifts=KH_SHIFTS, min_fit=3, min_test=3, fit=None):
     """Mismo protocolo que `test_residuals`, con los templates por banda de Khakpash: en cada banda
     cubierta, amplitud (lineal en flujo) y desplazamiento t0 propios (sus templates están referidos
     al pico de cada banda), elegidos por χ² por punto en la mitad de ajuste. Fuera del rango del
     template el modelo es NaN (el punto no se evalúa)."""
-    fit = photcv.split_points(pts["t"], pts["band"])
+    if fit is None:
+        fit = photcv.split_points(pts["t"], pts["band"])
     w = 1.0 / pts["err"] ** 2
     model = np.full(pts["t"].size, np.nan)
     n_fit = n_test = 0
@@ -249,12 +252,115 @@ def khakpash_residuals(tmpl, pts, shifts=KH_SHIFTS, min_fit=3, min_test=3):
 
 
 # ------------------------------------------------------------------------------- comandos
-def _load_objects(ra, sns):
+def split_tb(t, band, y):
+    """Mitad de ajuste: puntos alternados en el tiempo dentro de cada banda, con desempate por
+    flujo. Da la misma partición en la tabla (mjd, flujo) y en los puntos alineados (τ, L): τ es
+    monótona en mjd dentro de una banda y L es el flujo por una constante positiva."""
+    t, band, y = np.asarray(t, float), np.asarray(band).astype(str), np.asarray(y, float)
+    fit = np.zeros(t.size, bool)
+    for b in np.unique(band):
+        idx = np.flatnonzero(band == b)
+        idx = idx[np.lexsort((y[idx], t[idx]))]
+        fit[idx[::2]] = True
+    return fit
+
+
+def drop_test_rows(ph):
+    """La tabla de fotometría sin la mitad de prueba (`split_tb`); espectros intactos."""
+    keep = np.ones(len(ph), bool)
+    phot = ((ph["origin"] == "phot").to_numpy() if "origin" in ph
+            else np.ones(len(ph), bool))
+    mjd, band, flux = ph["mjd"].to_numpy(), ph["band"].to_numpy(), ph["fnu_ujy"].to_numpy()
+    for _, idx in ph.groupby("sn").indices.items():
+        idx = idx[phot[idx]]
+        fit = split_tb(mjd[idx], band[idx], flux[idx])
+        keep[idx[~fit]] = False
+    return ph[keep]
+
+
+def _load_objects(ra, sns, leak_free=True):
+    """Objetos retenidos. Con `leak_free`, el GP, el máximo y los anchos t±½ (de los que salen los
+    estiramientos) vienen de un segundo ajuste con solo la mitad de ajuste de la fotometría; los
+    puntos siguen siendo todos (la mitad de prueba se evalúa con esa alineación)."""
     cls, case = ra.classes[0], ra.cases[0]
     ph = R.load_class(cls, case, ra.exclude, use_forced=not ra.no_forced,
                       clean_atlas=ra.clean_atlas, cut_uv=ra.cut_uv, use_osc=ra.osc)
     ph = ph[ph["sn"].isin(set(sns))]
-    return R.process_objects(ph, R.load_distances(), R.make_grid(ra), ra)
+    dist, grid = R.load_distances(), R.make_grid(ra)
+    objs, table = R.process_objects(ph, dist, grid, ra)
+    if not leak_free:
+        return objs, table
+    fit_objs, _ = R.process_objects(drop_test_rows(ph), dist, grid, ra)
+    peaks = {o.sn: o.peaks for o in fit_objs}
+    kept = []
+    for o in objs:
+        if o.sn in peaks:
+            o.peaks = peaks[o.sn]
+            kept.append(o)
+    return kept, table
+
+
+# ------------------------------------------------------------------------------- libertad común
+FREE_DT = np.arange(-6.0, 6.1, 2.0)
+FREE_S = np.array([0.7, 0.85, 1.0, 1.2, 1.4])
+FREE_EBV = np.array([0.0, 0.1, 0.2, 0.35, 0.5])
+
+
+def ccm_alav(lam_aa, rv=3.1):
+    """A_λ / A_V de Cardelli, Clayton & Mathis (1989), 0.3 ≤ x ≤ 8 μm⁻¹ (fuera: el borde)."""
+    x = np.clip(1e4 / np.asarray(lam_aa, float), 0.3, 8.0)
+    a, b = np.zeros_like(x), np.zeros_like(x)
+    ir = x < 1.1
+    a[ir], b[ir] = 0.574 * x[ir] ** 1.61, -0.527 * x[ir] ** 1.61
+    op = (x >= 1.1) & (x < 3.3)
+    y = x[op] - 1.82
+    a[op] = (1 + 0.17699 * y - 0.50447 * y ** 2 - 0.02427 * y ** 3 + 0.72085 * y ** 4
+             + 0.01979 * y ** 5 - 0.77530 * y ** 6 + 0.32999 * y ** 7)
+    b[op] = (1.41338 * y + 2.28305 * y ** 2 + 1.07233 * y ** 3 - 5.38434 * y ** 4
+             - 0.62251 * y ** 5 + 5.30260 * y ** 6 - 2.09002 * y ** 7)
+    uv = x >= 3.3
+    xu = x[uv]
+    fa = np.where(xu >= 5.9, -0.04473 * (xu - 5.9) ** 2 - 0.009779 * (xu - 5.9) ** 3, 0.0)
+    fb = np.where(xu >= 5.9, 0.2130 * (xu - 5.9) ** 2 + 0.1207 * (xu - 5.9) ** 3, 0.0)
+    a[uv] = 1.752 - 0.316 * xu - 0.104 / ((xu - 4.67) ** 2 + 0.341) + fa
+    b[uv] = -3.090 + 1.825 * xu + 1.206 / ((xu - 4.62) ** 2 + 0.263) + fb
+    return a + b / rv
+
+
+def free_residuals(Hf, lnw_grid, t_grid, pts, fit=None, dts=FREE_DT, ss=FREE_S, ebvs=FREE_EBV,
+                   min_fit=3, min_test=3):
+    """Como `test_residuals`, con la misma libertad para cualquier base: corrimiento en t,
+    estiramientos de subida y bajada y enrojecimiento del host E(B−V) (CCM89, R_V = 3.1), elegidos
+    por χ² por punto en la mitad de ajuste. τ' = (τ − dt)/s_r antes del máximo y /s_d después."""
+    if fit is None:
+        fit = photcv.split_points(pts["t"], pts["band"])
+    w = 1.0 / pts["err"] ** 2
+    y = pts["y"]
+    red = 10.0 ** (-0.4 * 3.1 * ccm_alav(np.exp(pts["lnw"])))          # por unidad de E(B−V)
+    best = None
+    for dt in dts:
+        tau = pts["t"] - dt
+        for sr in ss:
+            for sd in ss:
+                tt = np.where(tau < 0, tau / sr, tau / sd)
+                A, ok = photcv.interp_components(Hf, lnw_grid, t_grid, pts["lnw"], tt)
+                a, b = ok & fit, ok & ~fit
+                if a.sum() < max(min_fit, Hf.shape[0]) or b.sum() < min_test:
+                    continue
+                for e in ebvs:
+                    Ad = A * (red ** e)[:, None]
+                    W = wnmf.transform(y[a][None, :], w[a][None, :], Ad[a].T)[0]
+                    chi = float(np.sum(w[a] * (y[a] - Ad[a] @ W) ** 2)) / a.sum()
+                    if best is None or chi < best[0]:
+                        best = (chi, Ad[b] @ W, b, (dt, sr, sd, e))
+    if best is None:
+        return None
+    _, model, b, par = best
+    d = pd.DataFrame({"band": pts["band"][b], "t": pts["t"][b], "lam": np.exp(pts["lnw"][b]),
+                      "y": y[b], "model": model, "err": pts["err"][b]})
+    d["pull"] = (d["y"] - d["model"]) / d["err"]
+    d["free_dt"], d["free_sr"], d["free_sd"], d["free_ebv"] = par
+    return d
 
 
 def cmd_eval(a, rest):
@@ -268,16 +374,25 @@ def cmd_eval(a, rest):
         sys.exit("la grilla de las opciones no coincide con la de la corrida")
     folds = pd.read_csv(a.folds, dtype={"sn": str})
     part = folds if a.fold < 0 else folds[folds["fold"] == a.fold]
-    objs, table = _load_objects(ra, part["sn"])
+    leak_free = not a.leaky
+    objs, table = _load_objects(ra, part["sn"], leak_free=leak_free)
     variant = summ["variant"]
     stretch = variant in peakmod.STRETCH_VARIANTS
     if stretch:
         fixed_stretch(objs, summ.get("stretch"), variant == "bolstretch2", ra.stretch_lim)
-    models = [(a.label, photcv.full_components(m["H"], m["good"], wave.size, t_grid.size), False,
-               True)]
+    Hn = photcv.full_components(m["H"], m["good"], wave.size, t_grid.size)
+    models = [(a.label, Hn, False, True)]
+    if a.nmf_best:       # biblioteca de plantillas fijas de la corrida: W_i H de cada objeto
+        models += [(f"{a.label}_mejor",
+                    photcv.full_components(m["W"] @ m["H"], m["good"], wave.size, t_grid.size),
+                    True, True)]
+    if a.free:
+        models += [(f"{a.label}_libre", Hn, "free", True)]
     if a.v19:
         Hv, _ = v19_basis(a.v19_dir, wave, t_grid, tuple(ra.peak_range or (3300.0, 8800.0)))
         models += [("v19_base6", Hv, False, False), ("v19_mejor", Hv, True, False)]
+        if a.free:
+            models += [("v19_libre", Hv, "free", False)]
     if a.khakpash:
         models += [("khakpash", load_khakpash(a.khakpash), "kh", False)]
     if a.models:
@@ -294,10 +409,14 @@ def cmd_eval(a, rest):
             o.stretch, o.stretch_rise = saved
             if r is None or r[2] is None:
                 continue
+            p = r[2]
+            fit = split_tb(p["t"], p["band"], p["y"]) if leak_free else None
             if single == "kh":
-                d = khakpash_residuals(Hf, r[2])
+                d = khakpash_residuals(Hf, p, fit=fit)
+            elif single == "free":
+                d = free_residuals(Hf, lnw_grid, t_grid, p, fit=fit)
             else:
-                d = test_residuals(Hf, lnw_grid, t_grid, r[2], single=single)
+                d = test_residuals(Hf, lnw_grid, t_grid, p, single=single, fit=fit)
             if d is None:
                 continue
             rows.append(d.assign(sn=o.sn, survey=survey.get(o.sn, ""), fold=fold_of.get(o.sn),
@@ -403,6 +522,12 @@ def main(argv=None):
     e.add_argument("--v19", action="store_true")
     e.add_argument("--v19-dir", default=V19_DIR)
     e.add_argument("--khakpash", default=None, help="all_templates.pkl de GPSNtempl (Ic-bl)")
+    e.add_argument("--leaky", action="store_true",
+                   help="protocolo anterior: GP, máximo y estiramientos con toda la fotometría")
+    e.add_argument("--free", action="store_true",
+                   help="agrega <label>_libre y v19_libre (t0, s_r, s_d y E(B−V) del host libres)")
+    e.add_argument("--nmf-best", action="store_true",
+                   help="agrega <label>_mejor: la mejor plantilla única W_i H de la corrida")
     e.add_argument("--models", nargs="+", default=None,
                    help="evaluar solo estos modelos (p. ej. khakpash), para no repetir los demás")
     e.add_argument("--out", required=True)
