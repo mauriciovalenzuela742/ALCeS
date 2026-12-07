@@ -100,8 +100,14 @@ def main(argv=None):
                          alpha=a.alpha)
         v = float(sim["sel"].mean()) * vgen
         ratio = (n_icbl / n_ia) * v_ia / v
+        # Fracciones de la LF volumétrica (z < 0.1, donde M_r en la banda observada ≈ en reposo) en
+        # los intervalos de O'Dwyer et al. (2026): M_r < −19 y −19 ≤ M_r < −18.5.
+        lf = sim.loc[sim["z"] < 0.1, "M_r"].dropna().to_numpy()
+        f_b1, f_b2 = float((lf < -19).mean()), float(((lf >= -19) & (lf < -18.5)).mean())
         rows.append({"biblioteca": label, "pesos": mode, "V_sel_Mpc3": v,
                      "R_IcBL_implicada_Gpc3": ratio * a.ia_rate * 1e9,
+                     "R(M<-19)_Gpc3": f_b1 * ratio * a.ia_rate * 1e9,
+                     "R(-19<=M<-18.5)_Gpc3": f_b2 * ratio * a.ia_rate * 1e9,
                      "rango_por_M_Ia_pm0.2": f"{(n_icbl / n_ia) * v_ia_lo / v * a.ia_rate * 1e9:.0f}"
                                              f"–{(n_icbl / n_ia) * v_ia_hi / v * a.ia_rate * 1e9:.0f}",
                      "R_IcBL/R_ELAsTiCC": ratio * a.ia_rate / float(cc_s15(0.0, 0.011)),

@@ -166,6 +166,8 @@ def library_weights(lib, mode, objects=None, bts_names=()):
     base, _, drop = mode.partition("-")
     if base == "wgt":
         w = lib["wgt"].to_numpy(float).copy()
+    elif base == "unif":
+        w = np.ones(len(lib))
     elif base == "vmax":
         surv = objects.set_index("sn")["survey"].reindex(lib["name"]).fillna("otro").to_numpy()
 
