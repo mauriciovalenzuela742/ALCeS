@@ -483,7 +483,11 @@ def main(argv=None):
     ap.add_argument("--fill-spectra", default=None,
                     help="tabla de uvnir_fill.py: relleno con espectros UV/NIR en vez de V19")
     ap.add_argument("--fill-ebv", choices=["mw", "total"], default="mw")
-    ap.add_argument("--rise", choices=["powerlaw", "none"], default="powerlaw",
+    ap.add_argument("--uv-trust", type=float, default=None,
+                    help="λ [Å]: bajo este λ en reposo el NMF no se usa y se rellena con la forma "
+                         "empírica (fill_template), anclada en la primera fila ≥ λ (2026-12-06: "
+                         "el UV de W·H casi no tiene datos y cambia con k)")
+    ap.add_argument("--rise",choices=["powerlaw", "none"], default="powerlaw",
                     help="powerlaw: subida (τ − τ_exp)^n pegada al template en τ_m (2026-11-27)")
     ap.add_argument("--rise-n", type=float, default=2.0)
     ap.add_argument("--rise-match", type=float, default=0.3,
@@ -525,6 +529,12 @@ def main(argv=None):
     wgt = 1.0 / len(m["sns"])
     lnus = [reconstruct(m, i) for i in range(len(m["sns"]))]
     good = m["good"]
+    if args.uv_trust is not None:
+        good = good.copy()
+        good[wave < args.uv_trust, :] = False
+        m = dict(m, good=good)
+        print(f"--uv-trust {args.uv_trust:g}: {int((wave < args.uv_trust).sum())} filas λ bajo "
+              f"ese límite se rellenan con la forma empírica")
     if not good.all():
         # Píxeles sin soporte: forma de V19 anclada en la fila medida más cercana (por objeto, con
         # su fase física). La máscara va a components.npz y la cobertura por fila al README.
