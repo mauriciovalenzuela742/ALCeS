@@ -53,6 +53,18 @@ def test_sed_roundtrip(tmp_path):
     assert np.allclose(ph, phase) and np.allclose(lv, lam) and np.allclose(fl, flam, rtol=1e-4)
 
 
+def test_sed_sin_fases_repetidas_ni_desordenadas(tmp_path):
+    # SNANA aborta si una fase se repite (NLAM duplicado): se ordena y se deja la primera.
+    phase = np.array([-6.0801, -6.0804, -10.0, 3.0])
+    lam = np.array([3000.0, 3010.0])
+    flam = np.array([[1.0, 1.0], [2.0, 2.0], [3.0, 3.0], [4.0, 4.0]]) * 1e-3
+    p = str(tmp_path / "d.SED.gz")
+    E.write_sed(p, phase, lam, flam, ["prueba"])
+    ph, lv, fl = E.read_sed(p)
+    assert np.all(np.diff(ph) > 0) and ph.size == 3
+    assert np.allclose(fl[:, 0], [3e-3, 2e-3, 4e-3])        # −10, la primera de −6.080, +3
+
+
 def test_v19_shape_splices_at_edges(tmp_path):
     # Un SED "V19" con F_ν ∝ λ²: la forma fuera del borde rojo debe ser (λ/8800)².
     lv = np.arange(1600.0, 11001.0, 5.0)

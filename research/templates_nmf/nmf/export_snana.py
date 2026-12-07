@@ -414,6 +414,15 @@ def sed_object(lnu, wave, tau, s_r, s_d, lam, extend=None):
 
 
 def write_sed(path, phase, lam, flam, header):
+    """SED de SNANA. Las fases se escriben con 3 decimales; SNANA exige que sean estrictamente
+    crecientes y que cada una tenga la grilla completa de λ, así que se ordenan y se descartan las
+    que quedan repetidas tras redondear (2026-12-06: dos τ distintos de la subida pueden caer en el
+    mismo día físico)."""
+    phase, flam = np.asarray(phase, float), np.asarray(flam)
+    order = np.argsort(phase, kind="stable")
+    phase, flam = phase[order], flam[order]
+    keep = np.r_[True, np.diff(np.round(phase, 3)) > 0]
+    phase, flam = phase[keep], flam[keep]
     with gzip.open(path, "wt", encoding="utf-8") as f:
         for h in header:
             f.write(f"# {h}\n")
