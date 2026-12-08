@@ -316,3 +316,12 @@ VC25_SNII:
     fuera de SNtypes/II/ ya esta corregido (verificado 2026-09-24); la
     ruta vieja solo queda en SIMGEN_INCLUDE_VC25_SNII_test.INPUT, que no
     se usa. 31 plantillas OT (ver DOCUMENTATION.README, TYPES: II --> 31).
+
+# Template NMF de Ic-BL r8u (2026-12-06): biblioteca del articulo de Ic-BL. 118 SED NON1ASED, k = 6,
+# pesos 1/Vmax (WGT), UV < 3300 A con forma empirica, sin extincion del huesped. Tasa = V19_SNIcBL.
+# Los SED no estan en el repo: release "templates-nmf-icbl-r8u" (ALCES_NMF_IcBL_r8u.tar.gz) de
+# GitHub; instalacion en research/templates_nmf/USO_r8u.md.
+NMF_IcBL_r8u:
+  simgen_include: "${ALCES_DATA}/run_SNANA/elastic/model_config/SIMGEN_INCLUDE_ALCES_NMF_IcBL_r8u.INPUT"
+  ngen_wfd: 200000   # igual a V19_SNIcBL
+  ngen_ddf: 20000    # igual a V19_SNIcBL

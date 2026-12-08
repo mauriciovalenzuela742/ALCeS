@@ -3,6 +3,7 @@
 Línea pedida por el profesor (2026-10-27). Es aditiva: los templates nuevos entrarán como modelos
 nuevos en `pipeline/models.yaml` y no modifican los existentes ni el simulador.
 
+- **Simular con el template de Ic-BL (r8u):** ver [USO_r8u.md](USO_r8u.md).
 - **Plan:** documento "Plan: base de templates y templates NMF para SNANA" (Claude Docs).
 - **Alcance actual:** solo supernovas.
 - **Cómputo:** Leftraru vía SLURM; Kimal (cluster de ALeRCE en el NLHPC) cuando haya acceso.
