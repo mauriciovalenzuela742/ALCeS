@@ -39,6 +39,13 @@ def test_tabla_de_picos(tmp_path):
     assert t.loc["1", "typed"] and not t.loc["2", "typed"]
 
 
+def test_columnas_extra_de_simulacion(tmp_path):
+    h, p = _fits(tmp_path)
+    t = S.peak_table(h, p, extra=("SNTYPE", "SIM_NO_EXISTE"))
+    assert list(t["SNTYPE"]) == [1, 0]                      # se copian las que existen
+    assert "SIM_NO_EXISTE" not in t.columns
+
+
 def test_eficiencia_por_bin_con_wilson():
     t = pd.DataFrame({"m_r": [20.1, 20.2, 20.3, 20.4, 22.1], "deep": False,
                       "typed": [True, True, False, False, False]})

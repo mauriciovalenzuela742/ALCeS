@@ -30,8 +30,9 @@ def _str(a):
     return np.char.strip(np.asarray(a).astype(str))
 
 
-def peak_table(head_path, phot_path, reject_mask=PHOTFLAG_REJECT):
-    """DataFrame[snid, sntype, typed, m_r, m_i, field, deep, z, specz] (pico = máximo FLUXCAL)."""
+def peak_table(head_path, phot_path, reject_mask=PHOTFLAG_REJECT, extra=()):
+    """DataFrame[snid, sntype, typed, m_r, m_i, field, deep, z, specz] (pico = máximo FLUXCAL), más
+    las columnas `extra` del HEAD que existan (p. ej. SIM_TYPE_INDEX de una simulación SNANA)."""
     from astropy.io import fits
     h = fits.open(head_path)[1].data
     p = fits.open(phot_path)[1].data
@@ -39,6 +40,7 @@ def peak_table(head_path, phot_path, reject_mask=PHOTFLAG_REJECT):
     flux = np.asarray(p["FLUXCAL"], float)
     good = (band != "-") & ((np.asarray(p["PHOTFLAG"]) & reject_mask) == 0)
     snid = _str(h["SNID"])
+    extra = [c for c in extra if c in h.columns.names]
     rows = []
     for k in range(len(h)):
         a, b = int(h["PTROBS_MIN"][k]) - 1, int(h["PTROBS_MAX"][k])
@@ -53,7 +55,8 @@ def peak_table(head_path, phot_path, reject_mask=PHOTFLAG_REJECT):
         st = int(h["SNTYPE"][k])
         rows.append({"snid": snid[k], "sntype": st, "typed": st != 0, "m_r": mags["r"],
                      "m_i": mags["i"], "field": fld, "deep": fld in DEEP_FIELDS,
-                     "z": float(h["REDSHIFT_HELIO"][k]), "specz": float(h["HOSTGAL_SPECZ"][k])})
+                     "z": float(h["REDSHIFT_HELIO"][k]), "specz": float(h["HOSTGAL_SPECZ"][k]),
+                     **{c: h[c][k].item() if hasattr(h[c][k], "item") else h[c][k] for c in extra}})
     return pd.DataFrame(rows)
 
 
