@@ -66,3 +66,14 @@ def test_pesos_nobts_quitan_sed(tmp_path):
     lib = pd.DataFrame({"name": ["ZTF1", "PTF2"], "wgt": [0.5, 0.5]})
     w = B.library_weights(lib, "wgt-nobts", bts_names={"ZTF1"})
     assert list(w) == [0.0, 0.5]
+
+
+def test_entradas_por_clase():
+    """--class (nmf-clases, 2026-12-17): la muestra y las subclases salen de classes.yaml; sin clase,
+    las de Ic-BL de siempre."""
+    d = B.class_inputs(None)
+    assert d["sample"] == B.SAMPLE and d["phot"] == B.PHOT and d["subclasses"] == ["Ic-BL"]
+    ic = B.class_inputs("ic")
+    assert ic["subclasses"] == ["Ic"] and ic["label"] == "Ic"
+    assert ic["sample"].endswith(os.path.join("assemble", "out", "ztf_ic", "sample.csv"))
+    assert B.class_inputs("icbl")["sample"] == os.path.normpath(B.SAMPLE)

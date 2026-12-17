@@ -39,6 +39,19 @@ MLIM_BTS = 18.5
 ZGRID = np.linspace(0.003, 0.5, 160)
 
 
+def class_inputs(cls=None):
+    """Muestra, fotometría y subclases de BTS de una clase de classes.yaml (nmf-clases). Sin clase,
+    las rutas de Ic-BL de siempre (regresión exacta con r8)."""
+    if cls is None:
+        return {"sample": SAMPLE, "phot": PHOT, "subclasses": ["Ic-BL"], "label": "Ic-BL"}
+    import classes
+    c = classes.get(cls)
+    d = os.path.join(ROOT, "assemble", "out", c["ztf_sample"])
+    return {"sample": os.path.normpath(os.path.join(d, "sample.csv")),
+            "phot": os.path.normpath(os.path.join(d, "photometry.csv")),
+            "subclasses": list(c["bts_subclasses"]), "label": c["label"]}
+
+
 # ------------------------------------------------------------------------------- biblioteca
 def read_list(sed_dir):
     """{INDEX: archivo} de NON1A.LIST."""
@@ -238,14 +251,20 @@ def main(argv=None):
     ap.add_argument("--cadence", type=float, default=0.0,
                     help="días (observador) entre visitas por banda; 0 = pico verdadero")
     ap.add_argument("--clip", type=float, default=3.0, help="recorte de MAGSMEAR en σ (SNANA: 3)")
+    ap.add_argument("--class", dest="cls", default=None,
+                    help="clase de classes.yaml (muestra y subclases de BTS); sin ella, Ic-BL")
+    ap.add_argument("--filters-dir", default=FILTER_DIR)
+    ap.add_argument("--filter-fmt", default="ztf-{b}.txt", help="nombre de archivo de la banda {b}")
     ap.add_argument("--out", required=True)
     a = ap.parse_args(argv)
     os.makedirs(a.out, exist_ok=True)
-    filters = {b: SP.read_filter(os.path.join(FILTER_DIR, f"ztf-{b}.txt")) for b in "gr"}
+    ci = class_inputs(a.cls)
+    filters = {b: SP.read_filter(os.path.join(a.filters_dir, a.filter_fmt.format(b=b)))
+               for b in "gr"}
     bts = pd.read_csv(BTS, dtype=str)
-    bts_names = set(bts.loc[bts["subclass"] == "Ic-BL", "sn_name"])
-    obs = observed(pd.read_csv(SAMPLE, dtype={"sn": str}), pd.read_csv(PHOT, dtype={"sn": str}),
-                   bts_names, a.mlim)
+    bts_names = set(bts.loc[bts["subclass"].isin(ci["subclasses"]), "sn_name"])
+    obs = observed(pd.read_csv(ci["sample"], dtype={"sn": str}),
+                   pd.read_csv(ci["phot"], dtype={"sn": str}), bts_names, a.mlim)
     obs.to_csv(os.path.join(a.out, "obs.csv"), index=False, float_format="%.5g")
     mw = obs[["a_g", "a_r"]].dropna().to_numpy()
     objects = pd.read_csv(a.objects, dtype={"sn": str}) if a.objects else None
@@ -275,7 +294,8 @@ def main(argv=None):
     lfd.to_csv(os.path.join(a.out, "lf_volumetric.csv"), index=False, float_format="%.4g")
     with open(os.path.join(a.out, "bts_compare.md"), "w", encoding="utf-8") as f:
         f.write(f"# Prueba cerrada contra ZTF BTS (pico ≤ {a.mlim} en g o r)\n\n"
-                f"Observadas: {len(obs)} Ic-BL de BTS; g − r medible en {obs['g_r'].notna().sum()}.\n\n")
+                f"Observadas: {len(obs)} {ci['label']} de BTS; g − r medible en "
+                f"{obs['g_r'].notna().sum()}.\n\n")
         f.write(res.to_string(index=False, float_format=lambda x: f"{x:.3g}") + "\n\n")
         f.write("## Función de luminosidad volumétrica (M_r en el pico, banda observada)\n\n")
         f.write(lfd.to_string(index=False, float_format=lambda x: f"{x:.3g}") + "\n")
