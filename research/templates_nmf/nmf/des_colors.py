@@ -134,13 +134,19 @@ def main(argv=None):
     ap.add_argument("--filters-dir", default=os.path.join(HERE, "..", "filters", "decam"))
     ap.add_argument("--phase-max", type=float, default=40.0, help="|fase obs| máxima [d]")
     ap.add_argument("--dt", type=float, default=1.5)
+    ap.add_argument("--types", nargs="+", help="tipos espectroscópicos a usar (p. ej. SNIc SNIbc)")
     ap.add_argument("--out", required=True)
     a = ap.parse_args(argv)
     os.makedirs(a.out, exist_ok=True)
     filters = load_filters(a.filters_dir)
-    sample = pd.read_csv(os.path.join(a.obs, "sample.csv"))
-    phot = pd.read_csv(os.path.join(a.obs, "photometry.csv"))
-    phot = phot[phot["phase_obs"].abs() <= a.phase_max]
+    sample = pd.read_csv(os.path.join(a.obs, "sample.csv")).rename(
+        columns={"sn": "name", "z_helio": "z"})
+    if a.types:
+        sample = sample[sample["type_spec"].isin(a.types)]
+    phot = pd.read_csv(os.path.join(a.obs, "photometry.csv")).rename(
+        columns={"sn": "name", "mag_ab_mwcorr": "mag", "mag_err": "err"})
+    phot = phot[(~phot["is_limit"].astype(bool)) & phot["name"].isin(sample["name"])
+                & (phot["phase_obs"].abs() <= a.phase_max)]
     oc = observed_colors(phot, dt=a.dt)
     objects = pd.read_csv(a.objects) if a.objects else None
     summ = []
