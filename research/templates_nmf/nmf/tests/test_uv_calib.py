@@ -97,3 +97,18 @@ def test_ajuste_con_color_recupera_c2():
                          "is_limit": False, "cov": cov})
     cal = U.fit(pd.DataFrame(rows), phase_term=False, covariate=True)
     assert abs(cal.c2 - 2.0) < 0.3 and abs(cal.c0 - (-1.0)) < 0.2 and cal.sigma_int < 0.3
+
+
+def test_object_eps_recupera_desviaciones():
+    rng = np.random.default_rng(3)
+    cal = U.UVCalib(c0=-1.0, c1=0.0, sigma_int=1.5)
+    true = {"a": -2.0, "b": 0.0, "c": 1.5}
+    rows = []
+    for sn, eps in true.items():
+        for lam in np.repeat([1900.0, 2250.0, 2600.0], 10):
+            x = float(U.tilt_x(np.array([lam]))[0])
+            rows.append({"sn": sn, "lam_rest": lam, "phase": 0.0, "is_limit": False, "err": 0.05,
+                         "y": (cal.c0 + eps) * x + 0.05 * rng.standard_normal()})
+    est = U.object_eps(pd.DataFrame(rows), cal)
+    for sn, eps in true.items():
+        assert abs(est[sn] - eps) < 0.1

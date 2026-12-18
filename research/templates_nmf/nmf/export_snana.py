@@ -543,6 +543,9 @@ def main(argv=None):
                          "fase física de cada objeto (plan UV A5, 2026-12-18)")
     ap.add_argument("--uv-calib-scatter", action="store_true",
                     help="suma a cada SED un ε ~ N(0, σ_int) fijo (diversidad UV de la población)")
+    ap.add_argument("--uv-calib-eps-from", choices=["gauss", "objects"], default="gauss",
+                    help="con --uv-calib-scatter: gauss = N(0, σ_int) recortada; objects = cada SED toma al "
+                         "azar el ε de una de las Ic-BL observadas (eps_obj del JSON), sin recorte")
     ap.add_argument("--uv-calib-shift", type=float, default=0.0,
                     help="desplaza c0 en este múltiplo de c0_err (variantes de la media)")
     ap.add_argument("--uv-calib-seed", type=int, default=9)
@@ -635,16 +638,21 @@ def main(argv=None):
         c0 = float(cal["c0"]) + args.uv_calib_shift * float(cal.get("c0_err") or 0.0)
         c1, sig = float(cal.get("c1") or 0.0), float(cal.get("sigma_int") or 0.0)
         t_lo, t_hi = float(cal.get("t_min", -10.0)), float(cal.get("t_max", 30.0))
-        if args.uv_calib_scatter:
-            eps_uv = sig * np.clip(np.random.default_rng(args.uv_calib_seed).standard_normal(len(lnus)),
-                                   -args.uv_calib_clip, args.uv_calib_clip)
+        rng_c = np.random.default_rng(args.uv_calib_seed)
+        if args.uv_calib_scatter and args.uv_calib_eps_from == "objects":
+            pool = np.array(sorted((cal.get("eps_obj") or {}).values()), float)
+            if pool.size == 0:
+                ap.error("--uv-calib-eps-from objects necesita eps_obj en el JSON (uv_calib.py --add-eps)")
+            eps_uv = rng_c.choice(pool, len(lnus))
+        elif args.uv_calib_scatter:
+            eps_uv = sig * np.clip(rng_c.standard_normal(len(lnus)), -args.uv_calib_clip, args.uv_calib_clip)
         for i in range(len(lnus)):
             s_r, s_d = (float(x) for x in m["stretch"][i])
             t = np.clip(peakmod.stretch_time(tau, s_r, s_d), t_lo, t_hi)
             lnus[i] = uv_tilt_phase(lnus[i], wave, args.uv_trust, c0 + c1 * t + eps_uv[i],
                                     lam_floor=args.uv_calib_lam_floor)
         print(f"calibración UV {args.uv_calib}: c0 {c0:+.2f}, c1 {c1:+.3f}/d, ε por SED "
-              f"{'N(0, ' + format(sig, '.2f') + ')' if args.uv_calib_scatter else 'no'}")
+              f"{('de ' + str(len(set(eps_uv))) + ' objetos' if args.uv_calib_eps_from == 'objects' else 'N(0, ' + format(sig, '.2f') + ')') if args.uv_calib_scatter else 'no'}")
     tmaxs = [args.rise_max / float(m["stretch"][i][0]) for i in range(len(lnus))]
     rise = [rise_params(tau, bol_tau(l, wave), args.rise_n, args.rise_match, tm)
             for l, tm in zip(lnus, tmaxs)]

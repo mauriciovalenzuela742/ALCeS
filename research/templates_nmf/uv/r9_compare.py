@@ -20,7 +20,7 @@ sys.path.insert(0, NMF)
 from compare_snana_sim import read_dump  # noqa: E402
 
 SIM = os.path.expanduser("~/SNDATA_ROOT/SIM")
-MODELS = ["r8u", "r9", "r9m", "r9lo", "r9hi"]
+MODELS = ["r8u", "r9", "r9m", "r9lo", "r9hi", "r9e", "r9elo", "r9ehi"]  # r9e*: ε de las 11 Ic-BL
 ZBINS = [0.0, 0.2, 0.4, 0.6, 0.8, 1.2]
 
 

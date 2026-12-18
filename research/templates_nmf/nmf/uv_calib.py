@@ -62,6 +62,7 @@ class UVCalib:
     n_obj: int = 0
     n_points: int = 0
     note: str = ""
+    eps_obj: dict = dataclasses.field(default_factory=dict)   # {sn: ε posterior por objeto} (object_eps)
 
     def dm(self, t, cov=0.0):
         """cov: covariable ya centrada (B−V − cov_ref); 0 sin covariable."""
@@ -222,6 +223,24 @@ def fit(d, phase_term=True, t_clip=(-10.0, 30.0), covariate=False):
                    t_min=t_clip[0], t_max=t_clip[1], n_obj=int(d["sn"].nunique()), n_points=len(d))
 
 
+def object_eps(d, cal, grid=np.linspace(-8.0, 8.0, 3201)):
+    """ε de cada objeto: media posterior con (c0, c1, σ_int) fijos y prior N(0, σ_int²), usando sus
+    detecciones y cotas (misma verosimilitud Tobit que `fit`, sin covariable). Un objeto con solo cotas
+    queda en la media del prior truncado por ellas. Devuelve {sn: ε} en mag a 2600 Å."""
+    d = d[d["lam_rest"] < LAM_J]
+    out = {}
+    for sn, g in d.groupby("sn"):
+        x = tilt_x(g["lam_rest"].to_numpy())
+        y, e = g["y"].to_numpy(float), np.hypot(g["err"].to_numpy(float), ERR_FLOOR)
+        lim = g["is_limit"].to_numpy(bool)
+        mu = cal.dm(g["phase"].to_numpy(float))[None, :] * x + grid[:, None] * x
+        ll = np.where(lim, stats.norm.logcdf((mu - y) / e), stats.norm.logpdf(y, mu, e)).sum(axis=1)
+        ll += stats.norm.logpdf(grid, 0.0, cal.sigma_int)
+        p = np.exp(ll - ll.max())
+        out[str(sn)] = float(np.sum(grid * p) / np.sum(p))
+    return out
+
+
 def bootstrap(d, n=300, seed=0, **kw):
     rng = np.random.default_rng(seed)
     sns = d["sn"].unique()
@@ -306,16 +325,31 @@ def _md(df):
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument("--data", required=True)
-    ap.add_argument("--sed-dir", required=True)
-    ap.add_argument("--cmfgen", required=True)
+    ap.add_argument("--add-eps", default=None, metavar="RESID_CSV",
+                    help="solo agrega eps_obj (object_eps) al JSON --calib-in con los residuos CMFGEN ya "
+                         "guardados (*_cmfgen.csv) y escribe --out-json; no reajusta")
+    ap.add_argument("--calib-in", default=None)
+    ap.add_argument("--data")
+    ap.add_argument("--sed-dir")
+    ap.add_argument("--cmfgen")
     ap.add_argument("--models", nargs="+", default=["he9", "he10", "he11", "he12"])
     ap.add_argument("--out-json", required=True)
-    ap.add_argument("--out-md", required=True)
+    ap.add_argument("--out-md")
     ap.add_argument("--n-boot", type=int, default=300)
     ap.add_argument("--covariate", choices=["none", "bv_peak"], default="none",
                     help="bv_peak: prueba con el color B−V observado en el máximo como covariable")
     a = ap.parse_args(argv)
+    if a.add_eps:
+        r = pd.read_csv(a.add_eps)
+        r["is_limit"] = r["is_limit"].astype(str).str.lower().isin(["true", "1"])
+        cal = UVCalib.from_json(a.calib_in)
+        cal.eps_obj = object_eps(r, cal)
+        cal.to_json(a.out_json)
+        for k, v in sorted(cal.eps_obj.items(), key=lambda kv: kv[1]):
+            print(f"{k:10s} ε = {v:+.2f}")
+        return
+    if not (a.data and a.sed_dir and a.cmfgen and a.out_md):
+        ap.error("--data, --sed-dir, --cmfgen y --out-md son obligatorios salvo con --add-eps")
     data = pd.read_csv(a.data, dtype={"sn": str, "r8_name": str}, keep_default_na=False,
                        na_values=["", "nan", "NaN"])
     data["is_limit"] = data["is_limit"].astype(str).str.lower().isin(["true", "1"])
@@ -338,6 +372,7 @@ def main(argv=None):
     cal.c0_err, cal.c1_err, cal.sigma_int_err, _ = (float(v) for v in bs.std(axis=0))
     cal.note = (f"forma CMFGEN {'+'.join(a.models)} (plan B: Dessart+17 no es público); "
                 f"{n_obj} Ic-BL; término de fase {'sí' if phase_term else 'no (< 5 objetos)'}")
+    cal.eps_obj = object_eps(d, cal)
     cal.to_json(a.out_json)
     pec = {"2006aj", "2018gep"}
     cal_np = fit(d[~d["sn"].isin(pec)], phase_term=phase_term) if d[~d["sn"].isin(pec)]["sn"].nunique() >= 3 else None

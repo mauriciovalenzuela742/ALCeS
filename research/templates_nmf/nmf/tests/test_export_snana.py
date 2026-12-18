@@ -309,3 +309,28 @@ def test_main_uv_calib_recorta_eps(tmp_path):
             "--out", str(tmp_path / "o"), "--uv-calib", str(cal), "--uv-calib-scatter", "--uv-calib-clip", "1.0"])
     p = __import__("pandas").read_csv(tmp_path / "o" / "NON1ASED.ALCES_NMF_IcBL" / "params.csv")
     assert p["uv_calib_eps"].abs().max() <= 1.0 + 1e-9 and p["uv_calib_eps"].std() > 0.3
+
+
+def test_main_uv_calib_eps_de_objetos(tmp_path):
+    """--uv-calib-eps-from objects: cada SED toma un ε de eps_obj, sin recorte (2026-12-18)."""
+    import json
+    tau = np.arange(-30.0, 31.0, 3.0)
+    wave = np.geomspace(2000, 8800, 8)
+    n = 40
+    H = np.vstack([np.tile(_rise_lnu(tau)[0] + 0.15, wave.size), np.ones(wave.size * tau.size)])
+    run = tmp_path / "run"
+    run.mkdir()
+    np.savez(run / "nmf.npz", W=np.column_stack([np.linspace(1, 2, n), np.zeros(n)]), H=H,
+             V=np.zeros((n, H.shape[1])), weights=np.ones((n, H.shape[1])), obj_weight=np.ones(n),
+             sns=np.array([f"s{i}" for i in range(n)]), good=np.ones(H.shape[1], bool), t_grid=tau,
+             wave=wave, stretch=np.ones((n, 2)), groups=np.array(["x"] * n), chi2_obj=np.ones(n))
+    (run / "summary.json").write_text(json.dumps({"k": 2, "a": 0.01, "variant": "bolstretch2"}))
+    cal = tmp_path / "cal.json"
+    pool = {"a": -3.0, "b": 0.4, "c": 1.5}
+    cal.write_text(json.dumps({"c0": 0.0, "sigma_int": 1.0, "eps_obj": pool}))
+    E.main(["--run", str(run), "--extend", "none", "--rise", "none", "--dlam", "200", "--uv-trust", "3300",
+            "--out", str(tmp_path / "o"), "--uv-calib", str(cal), "--uv-calib-scatter",
+            "--uv-calib-eps-from", "objects"])
+    p = __import__("pandas").read_csv(tmp_path / "o" / "NON1ASED.ALCES_NMF_IcBL" / "params.csv")
+    assert set(np.round(p["uv_calib_eps"], 6)) <= set(pool.values())
+    assert (p["uv_calib_eps"] == -3.0).any()                 # sin recorte a ±clip·σ_int
