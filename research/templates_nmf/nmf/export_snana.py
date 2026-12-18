@@ -41,6 +41,7 @@ import pandas as pd
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import peak as peakmod  # noqa: E402
+import uv_prior  # noqa: E402
 import uvnir_fill  # noqa: E402
 import wnmf  # noqa: E402
 
@@ -107,10 +108,14 @@ class V19LogShape:
     rellenar píxeles sin soporte (`fill_template`). Donde ningún SED de V19 tiene datos se continúa
     con la razón del λ válido más cercano (F_ν plano respecto a él)."""
 
-    def __init__(self, v19_dir, wave, smooth_aa=100.0, edge_trim=150.0):
+    def __init__(self, v19_dir, wave, smooth_aa=100.0, edge_trim=150.0, types=("Ic-BL",)):
+        # `types`: tipos de NON1A.LIST cuya forma se usa (2026-12-08: antes siempre Ic-BL, también
+        # para Ic, Ib…; cada clase pasa sus `v19_types` de classes.yaml).
         with open(os.path.join(v19_dir, "NON1A.LIST")) as f:
             files = [ln.split()[3] for ln in f
-                     if ln.startswith("NON1A:") and ln.split()[2] == "Ic-BL"]
+                     if ln.startswith("NON1A:") and ln.split()[2] in types]
+        if not files:
+            raise ValueError(f"V19LogShape: ningún SED de tipo {types} en {v19_dir}")
         self.seds = []
         for fn in files:
             path = os.path.join(v19_dir, fn)
@@ -143,6 +148,28 @@ class V19LogShape:
                 near = ok[np.argmin(np.abs(idx[:, None] - ok[None, :]), axis=1)]
                 row[:] = row[near]
         return med.T
+
+
+UV_TILT_REF = 2600.0  # Å: λ donde se fija la amplitud de la inclinación UV (cerca de UVW1/UVM2)
+
+
+def uv_tilt(lnu, wave, lam0, dm):
+    """Inclina L_ν bajo lam0 como una ley de potencia en λ (2026-12-07, extensión de z).
+
+    Δm(λ) = dm · ln(lam0/λ) / ln(lam0/UV_TILT_REF) para λ < lam0 y 0 encima: vale dm en 2600 Å y es
+    continua en lam0. dm > 0 hace el UV más débil (más rojo). lnu: (n_wave, n_tau), L_ν lineal.
+    """
+    w = np.asarray(wave, float)
+    x = np.where(w < lam0, np.log(lam0 / w) / np.log(lam0 / UV_TILT_REF), 0.0)
+    return lnu * 10.0 ** (-0.4 * dm * x)[:, None]
+
+
+def uv_tilt_phase(lnu, wave, lam0, dm_t):
+    """Como uv_tilt, pero con Δm(2600 Å) distinto en cada columna τ (calibración UV dependiente de la
+    fase, plan UV A5, 2026-12-18): Δm(λ, τ) = dm_t[τ] · x(λ). lnu: (n_wave, n_tau)."""
+    w = np.asarray(wave, float)
+    x = np.where(w < lam0, np.log(lam0 / w) / np.log(lam0 / UV_TILT_REF), 0.0)
+    return lnu * 10.0 ** (-0.4 * x[:, None] * np.asarray(dm_t, float)[None, :])
 
 
 def reconstruct(m, i):
@@ -182,10 +209,12 @@ class V19Shape:
     La fase se acota al rango de cada SED (antes del primero o después del último, la forma del
     extremo). F_λ de V19 se suaviza con una caja de `smooth_aa` Å antes de tomar el cociente."""
 
-    def __init__(self, v19_dir, lam, edges, smooth_aa=100.0, edge_trim=150.0):
+    def __init__(self, v19_dir, lam, edges, smooth_aa=100.0, edge_trim=150.0, types=("Ic-BL",)):
         with open(os.path.join(v19_dir, "NON1A.LIST")) as f:
             self.files = [ln.split()[3] for ln in f
-                          if ln.startswith("NON1A:") and ln.split()[2] == "Ic-BL"]
+                          if ln.startswith("NON1A:") and ln.split()[2] in types]
+        if not self.files:
+            raise ValueError(f"V19Shape: ningún SED de tipo {types} en {v19_dir}")
         self.lam, self.edges = lam, edges
         self.seds = []
         for fn in self.files:
@@ -480,6 +509,18 @@ def main(argv=None):
     ap.add_argument("--dlam", type=float, default=10.0)
     ap.add_argument("--extend", choices=["v19", "none"], default="v19")
     ap.add_argument("--v19-dir", default=V19_DIR)
+    ap.add_argument("--v19-types", nargs="+", default=["Ic-BL"],
+                    help="tipos de V19 cuya forma rellena y extiende el template (v19_types de "
+                         "classes.yaml; 2026-12-08: antes fijo en Ic-BL)")
+    ap.add_argument("--uv-prior", choices=["v19", "cmfgen"], default="v19",
+                    help="forma bajo --uv-join: la de V19 (o --fill-spectra) o la de los modelos "
+                         "CMFGEN de Dessart+20 (uv_prior.py; tarea U2, 2026-12-08)")
+    ap.add_argument("--cmfgen-dir", default=None,
+                    help="directorio con *_list y *.fl de CMFGEN, o tabla .npz de uv_prior.py")
+    ap.add_argument("--cmfgen-models", nargs="+", default=None,
+                    help="modelos CMFGEN, p. ej. he9 he10 he11 he12 (Ic) o he4 … he8 (Ib)")
+    ap.add_argument("--uv-join", type=float, default=3300.0,
+                    help="λ [Å] bajo el cual manda la forma de CMFGEN (--uv-prior cmfgen)")
     ap.add_argument("--fill-spectra", default=None,
                     help="tabla de uvnir_fill.py: relleno con espectros UV/NIR en vez de V19")
     ap.add_argument("--fill-ebv", choices=["mw", "total"], default="mw")
@@ -487,6 +528,20 @@ def main(argv=None):
                     help="λ [Å]: bajo este λ en reposo el NMF no se usa y se rellena con la forma "
                          "empírica (fill_template), anclada en la primera fila ≥ λ (2026-12-06: "
                          "el UV de W·H casi no tiene datos y cambia con k)")
+    ap.add_argument("--uv-tilt", type=float, default=0.0,
+                    help="Δm [mag] en 2600 Å bajo --uv-trust (ley de potencia; uv_tilt). Variantes "
+                         "para medir cuánto depende la estimación de z del UV extrapolado (2026-12-07)")
+    ap.add_argument("--uv-tilt-sigma", type=float, default=0.0,
+                    help="dispersión gaussiana por objeto de ese Δm [mag], sumada a --uv-tilt")
+    ap.add_argument("--uv-tilt-seed", type=int, default=0)
+    ap.add_argument("--uv-calib", default=None,
+                    help="JSON de nmf/uv_calib.py: Δm(2600 Å, t) = c0 + c1·t bajo --uv-trust, con t la "
+                         "fase física de cada objeto (plan UV A5, 2026-12-18)")
+    ap.add_argument("--uv-calib-scatter", action="store_true",
+                    help="suma a cada SED un ε ~ N(0, σ_int) fijo (diversidad UV de la población)")
+    ap.add_argument("--uv-calib-shift", type=float, default=0.0,
+                    help="desplaza c0 en este múltiplo de c0_err (variantes de la media)")
+    ap.add_argument("--uv-calib-seed", type=int, default=9)
     ap.add_argument("--rise",choices=["powerlaw", "none"], default="powerlaw",
                     help="powerlaw: subida (τ − τ_exp)^n pegada al template en τ_m (2026-11-27)")
     ap.add_argument("--rise-n", type=float, default=2.0)
@@ -520,7 +575,8 @@ def main(argv=None):
         lam = lam[(lam >= wave[0]) & (lam <= wave[-1])]
         extend = None
     else:
-        extend = V19Shape(args.v19_dir, lam, (float(wave[0]), float(wave[-1])))
+        extend = V19Shape(args.v19_dir, lam, (float(wave[0]), float(wave[-1])),
+                          types=tuple(args.v19_types))
 
     d = os.path.join(os.path.abspath(args.out), f"NON1ASED.{args.name}")
     os.makedirs(d, exist_ok=True)
@@ -538,10 +594,16 @@ def main(argv=None):
     if not good.all():
         # Píxeles sin soporte: forma de V19 anclada en la fila medida más cercana (por objeto, con
         # su fase física). La máscara va a components.npz y la cobertura por fila al README.
-        logshape = V19LogShape(args.v19_dir, wave)
+        logshape = V19LogShape(args.v19_dir, wave, types=tuple(args.v19_types))
         if args.fill_spectra:
             logshape = uvnir_fill.EmpiricalLogShape(logshape, pd.read_csv(args.fill_spectra), wave,
                                                     ebv=args.fill_ebv)
+        if args.uv_prior == "cmfgen":
+            if not (args.cmfgen_dir and args.cmfgen_models):
+                ap.error("--uv-prior cmfgen necesita --cmfgen-dir y --cmfgen-models")
+            logshape = uv_prior.CMFGENLogShape(logshape, args.cmfgen_dir, args.cmfgen_models,
+                                               wave, lam_join=args.uv_join)
+            print(f"UV bajo {args.uv_join:g} Å: forma CMFGEN de {' '.join(args.cmfgen_models)}")
         for i in range(len(lnus)):
             s_r, s_d = (float(x) for x in m["stretch"][i])
             lnus[i] = fill_template(lnus[i], good, wave,
@@ -549,6 +611,30 @@ def main(argv=None):
         empty = int((~good.any(axis=0)).sum())
         print(f"relleno: {int((~good).sum())} de {good.size} píxeles sin soporte; "
               f"columnas τ sin ninguna fila medida: {empty}")
+    dm_uv = np.zeros(len(lnus))
+    if args.uv_tilt or args.uv_tilt_sigma:
+        if args.uv_trust is None:
+            ap.error("--uv-tilt necesita --uv-trust (λ desde donde se inclina)")
+        rng = np.random.default_rng(args.uv_tilt_seed)
+        dm_uv = args.uv_tilt + args.uv_tilt_sigma * rng.standard_normal(len(lnus))
+        lnus = [uv_tilt(l, wave, args.uv_trust, d) for l, d in zip(lnus, dm_uv)]
+        print(f"inclinación UV: Δm(2600 Å) media {dm_uv.mean():+.2f}, dispersión {dm_uv.std():.2f}")
+    eps_uv = np.zeros(len(lnus))
+    if args.uv_calib:
+        if args.uv_trust is None:
+            ap.error("--uv-calib necesita --uv-trust (λ desde donde se calibra)")
+        cal = json.load(open(args.uv_calib, encoding="utf-8"))
+        c0 = float(cal["c0"]) + args.uv_calib_shift * float(cal.get("c0_err") or 0.0)
+        c1, sig = float(cal.get("c1") or 0.0), float(cal.get("sigma_int") or 0.0)
+        t_lo, t_hi = float(cal.get("t_min", -10.0)), float(cal.get("t_max", 30.0))
+        if args.uv_calib_scatter:
+            eps_uv = sig * np.random.default_rng(args.uv_calib_seed).standard_normal(len(lnus))
+        for i in range(len(lnus)):
+            s_r, s_d = (float(x) for x in m["stretch"][i])
+            t = np.clip(peakmod.stretch_time(tau, s_r, s_d), t_lo, t_hi)
+            lnus[i] = uv_tilt_phase(lnus[i], wave, args.uv_trust, c0 + c1 * t + eps_uv[i])
+        print(f"calibración UV {args.uv_calib}: c0 {c0:+.2f}, c1 {c1:+.3f}/d, ε por SED "
+              f"{'N(0, ' + format(sig, '.2f') + ')' if args.uv_calib_scatter else 'no'}")
     tmaxs = [args.rise_max / float(m["stretch"][i][0]) for i in range(len(lnus))]
     rise = [rise_params(tau, bol_tau(l, wave), args.rise_n, args.rise_match, tm)
             for l, tm in zip(lnus, tmaxs)]
@@ -599,6 +685,10 @@ def main(argv=None):
         f.write("\n".join(listing) + "\n")
     params = pd.DataFrame(rows)
     params["weight"] = wgt
+    if args.uv_tilt or args.uv_tilt_sigma:
+        params["uv_dm26"] = dm_uv
+    if args.uv_calib:
+        params["uv_calib_eps"] = eps_uv
     if args.lf == "vmax":
         objs = pd.read_csv(os.path.join(os.path.dirname(os.path.abspath(args.run)), "objects.csv"),
                            dtype={"sn": str}).drop_duplicates("sn").set_index("sn")

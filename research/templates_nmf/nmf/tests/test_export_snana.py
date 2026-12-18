@@ -226,3 +226,54 @@ def test_reconstruct_con_h_solo_en_pixeles_buenos():
          "wave": np.array([4000.0, 5000.0]), "t_grid": np.array([0.0, 1.0])}
     out = E.reconstruct(m, 0) / E.L_UNIT
     assert np.allclose(out, [[2.0, 0.0], [6.0, 8.0]])
+
+
+def test_uv_tilt_vale_dm_en_2600_y_nada_sobre_lam0():
+    wave = np.array([2000.0, 2600.0, 3299.0, 3300.0, 5000.0])
+    lnu = np.full((wave.size, 2), 1e28)
+    out = E.uv_tilt(lnu, wave, 3300.0, 0.5)
+    dm = -2.5 * np.log10(out[:, 0] / 1e28)
+    assert np.isclose(dm[1], 0.5)
+    assert dm[0] > 0.5 and 0 < dm[2] < 0.01  # crece hacia el azul y es continua en lam0
+    assert np.allclose(dm[3:], 0.0)
+    assert np.allclose(E.uv_tilt(lnu, wave, 3300.0, 0.0), lnu)
+
+
+def test_uv_tilt_fase_por_columna_y_constante_igual_a_uv_tilt():
+    """Calibración UV dependiente de la fase (plan UV, A5, 2026-12-18)."""
+    wave = np.array([2000.0, 2600.0, 3300.0, 5000.0])
+    lnu = np.full((wave.size, 3), 1e28)
+    dm_t = np.array([-1.0, 0.0, 0.5])
+    out = E.uv_tilt_phase(lnu, wave, 3300.0, dm_t)
+    dm = -2.5 * np.log10(out / 1e28)
+    assert np.allclose(dm[1], dm_t) and np.allclose(dm[2:], 0.0)
+    assert np.allclose(E.uv_tilt_phase(lnu, wave, 3300.0, np.full(3, 0.5)), E.uv_tilt(lnu, wave, 3300.0, 0.5))
+
+
+def test_main_uv_calib_cambia_solo_bajo_3300(tmp_path):
+    import json
+    tau = np.arange(-30.0, 31.0, 3.0)
+    wave = np.geomspace(2000, 8800, 8)
+    H = np.vstack([np.tile(_rise_lnu(tau)[0] + 0.15, wave.size), np.ones(wave.size * tau.size)])
+    run = tmp_path / "run"
+    run.mkdir()
+    np.savez(run / "nmf.npz", W=np.array([[1.0, 0.0], [2.0, 0.0]]), H=H, V=np.zeros((2, H.shape[1])),
+             weights=np.ones((2, H.shape[1])), obj_weight=np.ones(2), sns=np.array(["a", "b"]),
+             good=np.ones(H.shape[1], bool), t_grid=tau, wave=wave,
+             stretch=np.array([[1.0, 1.0], [1.5, 1.0]]), groups=np.array(["x", "x"]),
+             chi2_obj=np.ones(2))
+    (run / "summary.json").write_text(json.dumps({"k": 2, "a": 0.01, "variant": "bolstretch2"}))
+    cal = tmp_path / "cal.json"
+    cal.write_text(json.dumps({"c0": -1.0, "c1": 0.05, "sigma_int": 0.5, "c0_err": 0.3}))
+    base = ["--run", str(run), "--extend", "none", "--rise", "none", "--dlam", "100", "--uv-trust", "3300"]
+    E.main(base + ["--out", str(tmp_path / "a")])
+    E.main(base + ["--out", str(tmp_path / "b"), "--uv-calib", str(cal), "--uv-calib-scatter",
+                   "--uv-calib-shift", "1"])
+    _, lam, fa = E.read_sed(str(tmp_path / "a" / "NON1ASED.ALCES_NMF_IcBL" / "nmf_b.SED.gz"))
+    _, _, fb = E.read_sed(str(tmp_path / "b" / "NON1ASED.ALCES_NMF_IcBL" / "nmf_b.SED.gz"))
+    # la salida interpola entre filas de la grilla NMF: cambia hasta la primera fila ≥ 3300 Å
+    hi = lam >= wave[wave >= 3300.0][0]
+    assert np.allclose(fa[:, hi], fb[:, hi], rtol=1e-4)
+    assert not np.allclose(fa[:, lam < 3300.0], fb[:, lam < 3300.0], rtol=1e-3)
+    p = __import__("pandas").read_csv(tmp_path / "b" / "NON1ASED.ALCES_NMF_IcBL" / "params.csv")
+    assert "uv_calib_eps" in p.columns
