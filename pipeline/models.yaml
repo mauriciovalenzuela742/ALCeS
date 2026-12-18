@@ -316,3 +316,22 @@ VC25_SNII:
     fuera de SNtypes/II/ ya esta corregido (verificado 2026-09-24); la
     ruta vieja solo queda en SIMGEN_INCLUDE_VC25_SNII_test.INPUT, que no
     se usa. 31 plantillas OT (ver DOCUMENTATION.README, TYPES: II --> 31).
+
+# Ic-BL r9 (plan UV, 2026-12-18): r8u con el UV < 3300 A de CMFGEN he9-he12 calibrado con 11 Ic-BL
+# (Swift, SDSS, HST); cada SED toma el eps de una Ic-BL observada. r9e = referencia; r9elo / r9ehi =
+# media de la calibracion -/+ 1 sigma. Los SED no estan en el repo: release "templates-nmf-icbl-r9"
+# (ALCES_NMF_IcBL_r9.tar.gz) de GitHub; instalacion en research/templates_nmf/USO_r9.md.
+NMF_IcBL_r9e:
+  simgen_include: "${ALCES_DATA}/run_SNANA/elastic/model_config/SIMGEN_INCLUDE_ALCES_NMF_IcBL_r9e.INPUT"
+  ngen_wfd: 200000   # igual a V19_SNIcBL
+  ngen_ddf: 20000    # igual a V19_SNIcBL
+
+NMF_IcBL_r9elo:
+  simgen_include: "${ALCES_DATA}/run_SNANA/elastic/model_config/SIMGEN_INCLUDE_ALCES_NMF_IcBL_r9elo.INPUT"
+  ngen_wfd: 200000
+  ngen_ddf: 20000
+
+NMF_IcBL_r9ehi:
+  simgen_include: "${ALCES_DATA}/run_SNANA/elastic/model_config/SIMGEN_INCLUDE_ALCES_NMF_IcBL_r9ehi.INPUT"
+  ngen_wfd: 200000
+  ngen_ddf: 20000
