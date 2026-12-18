@@ -36,7 +36,7 @@ def peak_table(head_path, phot_path, reject_mask=PHOTFLAG_REJECT, extra=()):
     from astropy.io import fits
     h = fits.open(head_path)[1].data
     p = fits.open(phot_path)[1].data
-    band, field = _str(p["BAND"]), _str(p["FIELD"])
+    band, field = np.char.replace(_str(p["BAND"]), "DES-", ""), _str(p["FIELD"])   # sims: DES-r
     flux = np.asarray(p["FLUXCAL"], float)
     good = (band != "-") & ((np.asarray(p["PHOTFLAG"]) & reject_mask) == 0)
     snid = _str(h["SNID"])

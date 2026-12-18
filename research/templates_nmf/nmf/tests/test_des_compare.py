@@ -39,3 +39,9 @@ def test_fracciones_distintas_rechazan():
     obs = pd.Series(["II"] * 30 + ["Ibc"] * 70)
     sim = pd.Series(["II"] * 8000 + ["Ibc"] * 2000)
     assert C.fraction_test(obs, sim)["p"] < 1e-6
+
+
+def test_grupo_desde_nombre_de_tipo_simulado():
+    """En las sims SNANA el subtipo está en SIM_TYPE_NAME (SNTYPE vale 120 para todas)."""
+    g = C.name_group(["IIb", "Ib", "Ic", "Ic-BL", "II", "IIP", "IIn", "Ia", b"Ic "])
+    assert list(g) == ["IIb", "Ibc", "Ibc", "Ibc", "II", "II", "IIn", None, "Ibc"]

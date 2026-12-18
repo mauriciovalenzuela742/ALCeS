@@ -34,12 +34,21 @@ import des_speceff as S  # noqa: E402
 GROUPS = {25: "II", 29: "II", 129: "II", 21: "IIn", 141: "IIn", 23: "IIb",
           32: "Ibc", 33: "Ibc", 35: "Ibc", 39: "Ibc", 139: "Ibc"}
 UNCERTAIN = {129, 139, 141}
-SIM_EXTRA = ("SIM_TYPE_INDEX", "SIM_TEMPLATE_INDEX", "SIM_REDSHIFT_HELIO", "SIM_PEAKMAG_r")
+SIM_EXTRA = ("SIM_TYPE_INDEX", "SIM_TYPE_NAME", "SIM_TEMPLATE_INDEX", "SIM_REDSHIFT_HELIO",
+             "SIM_PEAKMAG_r")
+# SIM_TYPE_NAME de SNANA (tipo de NON1A.LIST); SNTYPE de las sims vale 100 + GENTYPE para todas
+NAME_GROUPS = {"II": "II", "IIP": "II", "IIL": "II", "IIn": "IIn", "IIb": "IIb", "Ib": "Ibc",
+               "Ic": "Ibc", "Ic-BL": "Ibc", "Ibc": "Ibc"}
 
 
 def type_group(codes, strict=False):
     return np.array([None if (strict and int(c) in UNCERTAIN) else GROUPS.get(int(c))
                      for c in codes], dtype=object)
+
+
+def name_group(names):
+    return np.array([NAME_GROUPS.get((n.decode() if isinstance(n, bytes) else str(n)).strip())
+                     for n in names], dtype=object)
 
 
 def spec_selection(sim, params, rng):
@@ -93,7 +102,8 @@ def main(argv=None):
     params = pd.read_csv(a.speceff)
     if a.mode == "spec":
         sim = sim[spec_selection(sim, params, rng)].copy()
-        sim["group"] = type_group(sim["sntype"])
+        sim["group"] = (name_group(sim["SIM_TYPE_NAME"]) if "SIM_TYPE_NAME" in sim
+                        else type_group(sim["sntype"]))
         obs["group"] = type_group(obs["sntype"], strict=a.strict)
         obs = obs[obs["group"].notna() & (obs["specz"] > 0)]
         sim = sim[sim["group"].notna()]

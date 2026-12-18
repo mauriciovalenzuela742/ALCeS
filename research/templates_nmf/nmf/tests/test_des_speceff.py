@@ -73,3 +73,17 @@ def test_modo_spec_aplica_eficiencia():
     deep = np.array([False, False, True, True])
     sel = S.select(m, deep, params, np.random.default_rng(1))
     assert list(sel) == [True, False, True, False]
+
+
+def test_bandas_con_prefijo_des(tmp_path):
+    """Las simulaciones SNANA de DES nombran las bandas DES-g … DES-z (los datos, g … z)."""
+    h, p = _fits(tmp_path)
+    from astropy.io import fits
+    d = fits.open(p)[1].data
+    band = ["DES-" + b.strip() if b.strip() != "-" else "-" for b in d["BAND"]]
+    cols = [fits.Column("BAND", "5A", array=band)] + [
+        fits.Column(c.name, c.format, array=d[c.name]) for c in d.columns if c.name != "BAND"]
+    p2 = tmp_path / "P2.FITS"
+    fits.HDUList([fits.PrimaryHDU(), fits.BinTableHDU.from_columns(cols)]).writeto(p2)
+    t = S.peak_table(h, str(p2)).set_index("snid")
+    assert abs(t.loc["1", "m_r"] - 20.0) < 1e-4

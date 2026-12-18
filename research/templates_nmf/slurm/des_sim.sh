@@ -10,7 +10,7 @@
 #               NON1A del input de V19 (la mezcla por clase se anota en des/variantes.csv).
 #
 # El input se arma como: encuesta DES5YR (des/upstream/sim_des5yr_survey.input) + modelo, con
-# GENVERSION, NGENTOT_LC y FORMAT_MASK. Salida en ~/DATASIM_DES/<GENVERSION>/.
+# GENVERSION, NGENTOT_LC y FORMAT_MASK. Salida en $SNDATA_ROOT/SIM/<GENVERSION>/ (como las demás sims).
 # Cómputo por SLURM con --mem-per-cpu=3800M; antes de lanzar se revisa el disco del home.
 set -euo pipefail
 VAR=${1:?variante}; TYPE=${2:?tipo}; NGEN=${3:?ngen}; GM=${4:-}; INC=${5:-}
@@ -20,16 +20,17 @@ used=$(du -sm ~ 2>/dev/null | cut -f1)
 if [ "$used" -gt "$DISK_MAX_MB" ]; then echo "disco: ${used} MB > ${DISK_MAX_MB} MB; no lanzo" >&2; exit 1; fi
 
 GENV=ALCES_DES5YR_${VAR}_${TYPE}
-D=des/inputs; mkdir -p $D logs ~/DATASIM_DES
+D=des/inputs; mkdir -p $D logs
 IN=$D/SIM_${GENV}.input
 UP=des/upstream/sim_${TYPE}_v19_li11revised_nodust.input
 {
   echo "GENVERSION: $GENV"
   echo "NGENTOT_LC: $NGEN"
   echo "FORMAT_MASK: 32"
-  echo "PATH_SNDATA_SIM: $HOME/DATASIM_DES"
-  # encuesta sin el bloque SIMGEN_DUMP original (se reemplaza por uno corto)
-  awk '/^SIMGEN_DUMP:/{skip=1; next} skip && /^#/{skip=0} !skip' des/upstream/sim_des5yr_survey.input
+  # encuesta sin el bloque SIMGEN_DUMP original (se reemplaza por uno corto) y con la eficiencia de
+  # z del huésped recortada a ≤ 1 (des/SEARCHEFF_zHOST_DES-SN5YR_clip1.DAT; la original aborta 11.05p)
+  awk '/^SIMGEN_DUMP:/{skip=1; next} skip && /^#/{skip=0} !skip' des/upstream/sim_des5yr_survey.input \
+    | sed "s#^SEARCHEFF_zHOST_FILE:.*#SEARCHEFF_zHOST_FILE: $PWD/des/SEARCHEFF_zHOST_DES-SN5YR_clip1.DAT#"
   echo "SIMGEN_DUMP: 14 CID GENTYPE SNTYPE NON1A_INDEX GENZ PEAKMJD PEAKMAG_g PEAKMAG_r PEAKMAG_i PEAKMAG_z SNRMAX MWEBV CUTMASK SIM_EFFMASK"
   if [ -z "$GM" ]; then
     sed -n '/DOCUMENTATION_END/,$p' "$UP" | tail -n +2
