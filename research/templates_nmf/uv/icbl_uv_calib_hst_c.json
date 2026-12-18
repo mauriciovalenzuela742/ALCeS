@@ -1,0 +1,16 @@
+{
+ "c0": -1.0610376657194602,
+ "c1": 0.05298447818074277,
+ "sigma_int": 1.7461291258975051,
+ "c2": 0.0,
+ "cov_ref": 0.0,
+ "t_min": -10.0,
+ "t_max": 30.0,
+ "c0_err": 0.5477834253094633,
+ "c1_err": 0.0301700507328125,
+ "sigma_int_err": 0.2774545296835256,
+ "c2_err": null,
+ "n_obj": 11,
+ "n_points": 292,
+ "note": "forma CMFGEN he9+he10+he11+he12 (plan B: Dessart+17 no es público); 11 Ic-BL; término de fase sí"
+}

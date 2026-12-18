@@ -51,17 +51,21 @@ class UVCalib:
     c0: float
     c1: float = 0.0
     sigma_int: float = 0.0
+    c2: float = 0.0                 # pendiente con la covariable de color (B−V en el máximo − cov_ref)
+    cov_ref: float = 0.0
     t_min: float = -10.0
     t_max: float = 30.0
     c0_err: float = np.nan
     c1_err: float = np.nan
     sigma_int_err: float = np.nan
+    c2_err: float = np.nan
     n_obj: int = 0
     n_points: int = 0
     note: str = ""
 
-    def dm(self, t):
-        return self.c0 + self.c1 * np.clip(np.asarray(t, float), self.t_min, self.t_max)
+    def dm(self, t, cov=0.0):
+        """cov: covariable ya centrada (B−V − cov_ref); 0 sin covariable."""
+        return self.c0 + self.c1 * np.clip(np.asarray(t, float), self.t_min, self.t_max) + self.c2 * np.asarray(cov, float)
 
     def to_json(self, path):
         with open(path, "w", encoding="utf-8") as fh:
@@ -190,27 +194,31 @@ def residuals(data, models):
     return pd.DataFrame(rows)
 
 
-def fit(d, phase_term=True, t_clip=(-10.0, 30.0)):
-    """Ajuste Tobit de (c0, c1, σ_int) con peso igual por objeto."""
+def fit(d, phase_term=True, t_clip=(-10.0, 30.0), covariate=False):
+    """Ajuste Tobit de (c0, c1, σ_int) con peso igual por objeto; con `covariate`, también c2 sobre la
+    columna `cov` (B−V en el máximo, centrada)."""
     d = d[d["lam_rest"] < LAM_J]
     x = tilt_x(d["lam_rest"].to_numpy())
     y, e = d["y"].to_numpy(float), np.hypot(d["err"].to_numpy(float), ERR_FLOOR)
     t = np.clip(d["phase"].to_numpy(float), *t_clip)
     lim = d["is_limit"].to_numpy(bool)
+    cov = d["cov"].to_numpy(float) if covariate else np.zeros(len(d))
     n_o = d.groupby("sn")["sn"].transform("size").to_numpy(float)
     w = len(d) / (d["sn"].nunique() * n_o)
 
     def nll(q):
-        c0, c1, ls = q
-        mu = (c0 + (c1 if phase_term else 0.0) * t) * x
+        c0, c1, ls, c2 = q if covariate else (*q, 0.0)
+        mu = (c0 + (c1 if phase_term else 0.0) * t + c2 * cov) * x
         s = np.sqrt(e ** 2 + (np.exp(ls) * x) ** 2)
         ll = np.where(lim, stats.norm.logcdf((mu - y) / s), stats.norm.logpdf(y, mu, s))
         return -np.sum(w * ll)
 
-    r = optimize.minimize(nll, [0.0, 0.0, np.log(0.3)], method="Nelder-Mead",
-                          options={"xatol": 1e-5, "fatol": 1e-7, "maxiter": 4000})
-    c0, c1, ls = r.x
+    x0 = [0.0, 0.0, np.log(0.3)] + ([0.0] if covariate else [])
+    r = optimize.minimize(nll, x0, method="Nelder-Mead",
+                          options={"xatol": 1e-5, "fatol": 1e-7, "maxiter": 8000})
+    c0, c1, ls = r.x[:3]
     return UVCalib(c0=float(c0), c1=float(c1) if phase_term else 0.0, sigma_int=float(np.exp(ls)),
+                   c2=float(r.x[3]) if covariate else 0.0,
                    t_min=t_clip[0], t_max=t_clip[1], n_obj=int(d["sn"].nunique()), n_points=len(d))
 
 
@@ -222,7 +230,7 @@ def bootstrap(d, n=300, seed=0, **kw):
         pick = rng.choice(sns, sns.size)
         dd = pd.concat([d[d["sn"] == s].assign(sn=f"{s}#{i}") for i, s in enumerate(pick)])
         c = fit(dd, **kw)
-        out.append((c.c0, c.c1, c.sigma_int))
+        out.append((c.c0, c.c1, c.sigma_int, c.c2))
     return np.array(out)
 
 
@@ -234,11 +242,59 @@ def loo(d, **kw):
         if te.empty or tr["sn"].nunique() < 2:
             continue
         c = fit(tr, **kw)
-        pred = c.dm(te["phase"].to_numpy()) * te["x"].to_numpy()
+        cov = te["cov"].to_numpy(float) if kw.get("covariate") else 0.0
+        pred = c.dm(te["phase"].to_numpy(), cov) * te["x"].to_numpy()
         rows.append({"sn": sn, "n": len(te), "med_abs_cal": float(np.median(np.abs(te["y"] - pred))),
                      "med_abs_sin": float(np.median(np.abs(te["y"]))),
                      "med_res_cal": float(np.median(te["y"] - pred)), "med_res_sin": float(np.median(te["y"]))})
     return pd.DataFrame(rows)
+
+
+def bv_at_peak(data, max_phase=5.0):
+    """{sn: B−V observado (V, B de la misma noche ±1 d) en la época más cercana al máximo,
+    |fase| ≤ max_phase}. Para SDSS, g′ − r′. Incluye el polvo del huésped."""
+    out = {}
+    for (sn, survey), g in data.groupby(["sn", "survey"]):
+        rv, rb = REFS[survey]
+        det = g[~g["is_limit"]]
+        v, b = det[det["filter"] == rv], det[det["filter"] == rb]
+        best = None
+        for r in b.itertuples():
+            if v.empty:
+                break
+            j = int(np.argmin(np.abs(v["mjd"].to_numpy(float) - r.mjd)))
+            if abs(float(v["mjd"].iloc[j]) - r.mjd) <= 1.0 and abs(r.phase) <= max_phase:
+                if best is None or abs(r.phase) < best[0]:
+                    best = (abs(r.phase), r.m_ab - float(v["m_ab"].iloc[j]))
+        if best is not None and sn not in out:
+            out[sn] = best[1]
+    return out
+
+
+def color_test(data, d, phase_term, n_boot, out_json):
+    """Prueba con B−V en el máximo como covariable, frente al mismo subconjunto sin ella."""
+    bv = bv_at_peak(data)
+    dd = d[d["sn"].isin(bv)].copy()
+    ref = float(np.median([bv[s] for s in dd["sn"].unique()]))
+    dd["cov"] = dd["sn"].map(bv) - ref
+    kw0, kw1 = dict(phase_term=phase_term), dict(phase_term=phase_term, covariate=True)
+    c_sin, c_con = fit(dd, **kw0), fit(dd, **kw1)
+    bs = bootstrap(dd, n=n_boot, **kw1)
+    c_con.c0_err, c_con.c1_err, c_con.sigma_int_err, c_con.c2_err = (float(v) for v in bs.std(axis=0))
+    c_con.cov_ref = ref
+    c_con.note = "covariable: B−V observado en el máximo (|fase| ≤ 5 d), centrado en cov_ref"
+    c_con.to_json(out_json)
+    l0 = loo(dd, **kw0).set_index("sn")["med_abs_cal"]
+    l1 = loo(dd, **kw1).set_index("sn")["med_abs_cal"]
+    tab = pd.DataFrame({"sn": l0.index, "B−V": [round(bv[s], 2) for s in l0.index],
+                        "sin color": l0.values, "con color": l1.reindex(l0.index).values})
+    return ["", "## Prueba: color B−V en el máximo como covariable", "",
+            f"{dd['sn'].nunique()} objetos con B−V a |fase| ≤ 5 d (mediana {ref:.2f}).", "",
+            f"- Sin color: c0 = {c_sin.c0:+.2f}, c1 = {c_sin.c1:+.3f}, σ_int = {c_sin.sigma_int:.2f}",
+            f"- Con color: c0 = {c_con.c0:+.2f} ± {c_con.c0_err:.2f}, c1 = {c_con.c1:+.3f}, "
+            f"c2 = {c_con.c2:+.2f} ± {c_con.c2_err:.2f} mag/mag, σ_int = {c_con.sigma_int:.2f} ± {c_con.sigma_int_err:.2f}",
+            "", "Validación dejando un objeto fuera (mediana de |residuo|, mag):", "", _md(tab), "",
+            f"Mediana entre objetos: sin color {np.median(l0):.2f} · con color {np.nanmedian(l1):.2f} mag."]
 
 
 def _md(df):
@@ -257,6 +313,8 @@ def main(argv=None):
     ap.add_argument("--out-json", required=True)
     ap.add_argument("--out-md", required=True)
     ap.add_argument("--n-boot", type=int, default=300)
+    ap.add_argument("--covariate", choices=["none", "bv_peak"], default="none",
+                    help="bv_peak: prueba con el color B−V observado en el máximo como covariable")
     a = ap.parse_args(argv)
     data = pd.read_csv(a.data, dtype={"sn": str, "r8_name": str}, keep_default_na=False,
                        na_values=["", "nan", "NaN"])
@@ -277,7 +335,7 @@ def main(argv=None):
     phase_term = n_obj >= 5
     cal = fit(d, phase_term=phase_term)
     bs = bootstrap(d, n=a.n_boot, phase_term=phase_term)
-    cal.c0_err, cal.c1_err, cal.sigma_int_err = (float(v) for v in bs.std(axis=0))
+    cal.c0_err, cal.c1_err, cal.sigma_int_err, _ = (float(v) for v in bs.std(axis=0))
     cal.note = (f"forma CMFGEN {'+'.join(a.models)} (plan B: Dessart+17 no es público); "
                 f"{n_obj} Ic-BL; término de fase {'sí' if phase_term else 'no (< 5 objetos)'}")
     cal.to_json(a.out_json)
@@ -314,6 +372,8 @@ def main(argv=None):
                   f"híbrido {m['híbrido (LOO)']:.2f} mag.",
               f"Criterio del plan (A4): el híbrido debe bajar la mediana frente a r8u → "
               f"{'CUMPLE' if m['híbrido (LOO)'] < m['r8u'] else 'NO CUMPLE'}.", ""]
+    if a.covariate == "bv_peak":
+        lines += color_test(data, d, phase_term, a.n_boot, a.out_json.replace(".json", "_color.json"))
     open(a.out_md, "w", encoding="utf-8").write("\n".join(lines) + "\n")
     for name, rr in res.items():
         rr.assign(baseline=name).to_csv(a.out_md.replace(".md", f"_{'r8u' if 'r8u' in name else 'cmfgen'}.csv"),

@@ -15,7 +15,7 @@
 set -euo pipefail
 VAR=${1:?variante}; TYPE=${2:?tipo}; NGEN=${3:?ngen}; GM=${4:-}; INC=${5:-}
 cd ~/AUTOSIM/research/templates_nmf
-DISK_MAX_MB=${DISK_MAX_MB:-96500}   # se puede subir por entorno con autorización (2026-12-17: 97000)
+DISK_MAX_MB=${DISK_MAX_MB:-196000}   # cuota de 200 GB desde 2026-12-18 (4 GB de margen)
 used=$(du -sm ~ 2>/dev/null | cut -f1)
 if [ "$used" -gt "$DISK_MAX_MB" ]; then echo "disco: ${used} MB > ${DISK_MAX_MB} MB; no lanzo" >&2; exit 1; fi
 

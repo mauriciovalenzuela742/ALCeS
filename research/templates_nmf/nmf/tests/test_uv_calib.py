@@ -81,3 +81,19 @@ def test_residuo_sin_enrojecimiento():
     y_raw = (mags["UVM2"] - mags["V"]) - (model.mag(0.0, 2246.0) - model.mag(0.0, 5468.0))
     y = U.dered_residual(mags["UVM2"], mags["B"], mags["V"], 2246.0, 4392.0, 5468.0, model, 0.0)
     assert y_raw > 0.5 and abs(y) < 0.05
+
+
+def test_ajuste_con_color_recupera_c2():
+    """Covariable de color (B−V en el máximo, centrada): Δm = (c0 + c2·cov)·x."""
+    rng = np.random.default_rng(3)
+    rows = []
+    for o in range(12):
+        cov = rng.normal(0, 0.4)
+        eps = rng.normal(0, 0.1)
+        for t in np.linspace(-5, 15, 6):
+            x = U.tilt_x(np.array([2246.0]))[0]
+            y = (-1.0 + 2.0 * cov + eps) * x + rng.normal(0, 0.05)
+            rows.append({"sn": f"o{o}", "phase": t, "lam_rest": 2246.0, "y": y, "err": 0.05,
+                         "is_limit": False, "cov": cov})
+    cal = U.fit(pd.DataFrame(rows), phase_term=False, covariate=True)
+    assert abs(cal.c2 - 2.0) < 0.3 and abs(cal.c0 - (-1.0)) < 0.2 and cal.sigma_int < 0.3
