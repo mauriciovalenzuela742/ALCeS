@@ -164,10 +164,14 @@ def uv_tilt(lnu, wave, lam0, dm):
     return lnu * 10.0 ** (-0.4 * dm * x)[:, None]
 
 
-def uv_tilt_phase(lnu, wave, lam0, dm_t):
+def uv_tilt_phase(lnu, wave, lam0, dm_t, lam_floor=None):
     """Como uv_tilt, pero con Δm(2600 Å) distinto en cada columna τ (calibración UV dependiente de la
-    fase, plan UV A5, 2026-12-18): Δm(λ, τ) = dm_t[τ] · x(λ). lnu: (n_wave, n_tau)."""
+    fase, plan UV A5, 2026-12-18): Δm(λ, τ) = dm_t[τ] · x(λ). lnu: (n_wave, n_tau). Bajo `lam_floor`
+    x queda en su valor de lam_floor: los datos no llegan más al azul y la ley de potencia libre
+    produce flujos absurdos (r9lo abortaba en SNANA, check_crazyFlux)."""
     w = np.asarray(wave, float)
+    if lam_floor is not None:
+        w = np.maximum(w, lam_floor)
     x = np.where(w < lam0, np.log(lam0 / w) / np.log(lam0 / UV_TILT_REF), 0.0)
     return lnu * 10.0 ** (-0.4 * x[:, None] * np.asarray(dm_t, float)[None, :])
 
@@ -542,6 +546,10 @@ def main(argv=None):
     ap.add_argument("--uv-calib-shift", type=float, default=0.0,
                     help="desplaza c0 en este múltiplo de c0_err (variantes de la media)")
     ap.add_argument("--uv-calib-seed", type=int, default=9)
+    ap.add_argument("--uv-calib-clip", type=float, default=2.0,
+                    help="recorta ε por SED a ±clip·σ_int (como MAGSMEAR en SNANA)")
+    ap.add_argument("--uv-calib-lam-floor", type=float, default=2000.0,
+                    help="λ [Å] bajo el cual la inclinación calibrada deja de crecer (sin datos)")
     ap.add_argument("--rise",choices=["powerlaw", "none"], default="powerlaw",
                     help="powerlaw: subida (τ − τ_exp)^n pegada al template en τ_m (2026-11-27)")
     ap.add_argument("--rise-n", type=float, default=2.0)
@@ -628,11 +636,13 @@ def main(argv=None):
         c1, sig = float(cal.get("c1") or 0.0), float(cal.get("sigma_int") or 0.0)
         t_lo, t_hi = float(cal.get("t_min", -10.0)), float(cal.get("t_max", 30.0))
         if args.uv_calib_scatter:
-            eps_uv = sig * np.random.default_rng(args.uv_calib_seed).standard_normal(len(lnus))
+            eps_uv = sig * np.clip(np.random.default_rng(args.uv_calib_seed).standard_normal(len(lnus)),
+                                   -args.uv_calib_clip, args.uv_calib_clip)
         for i in range(len(lnus)):
             s_r, s_d = (float(x) for x in m["stretch"][i])
             t = np.clip(peakmod.stretch_time(tau, s_r, s_d), t_lo, t_hi)
-            lnus[i] = uv_tilt_phase(lnus[i], wave, args.uv_trust, c0 + c1 * t + eps_uv[i])
+            lnus[i] = uv_tilt_phase(lnus[i], wave, args.uv_trust, c0 + c1 * t + eps_uv[i],
+                                    lam_floor=args.uv_calib_lam_floor)
         print(f"calibración UV {args.uv_calib}: c0 {c0:+.2f}, c1 {c1:+.3f}/d, ε por SED "
               f"{'N(0, ' + format(sig, '.2f') + ')' if args.uv_calib_scatter else 'no'}")
     tmaxs = [args.rise_max / float(m["stretch"][i][0]) for i in range(len(lnus))]

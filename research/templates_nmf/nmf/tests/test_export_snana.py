@@ -277,3 +277,35 @@ def test_main_uv_calib_cambia_solo_bajo_3300(tmp_path):
     assert not np.allclose(fa[:, lam < 3300.0], fb[:, lam < 3300.0], rtol=1e-3)
     p = __import__("pandas").read_csv(tmp_path / "b" / "NON1ASED.ALCES_NMF_IcBL" / "params.csv")
     assert "uv_calib_eps" in p.columns
+
+
+def test_uv_tilt_phase_congela_bajo_lam_floor():
+    """Bajo lam_floor (sin datos) la inclinación no sigue creciendo (2026-12-18, r9lo abortaba)."""
+    wave = np.array([1600.0, 2000.0, 2600.0, 3300.0])
+    lnu = np.full((wave.size, 1), 1e28)
+    out = E.uv_tilt_phase(lnu, wave, 3300.0, np.array([-1.0]), lam_floor=2000.0)
+    dm = -2.5 * np.log10(out[:, 0] / 1e28)
+    assert np.isclose(dm[0], dm[1]) and np.isclose(dm[2], -1.0) and np.isclose(dm[3], 0.0)
+    free = -2.5 * np.log10(E.uv_tilt_phase(lnu, wave, 3300.0, np.array([-1.0]))[:, 0] / 1e28)
+    assert free[0] < dm[0]                                   # sin piso, 1600 Å sale más brillante
+
+
+def test_main_uv_calib_recorta_eps(tmp_path):
+    import json
+    tau = np.arange(-30.0, 31.0, 3.0)
+    wave = np.geomspace(2000, 8800, 8)
+    n = 40
+    H = np.vstack([np.tile(_rise_lnu(tau)[0] + 0.15, wave.size), np.ones(wave.size * tau.size)])
+    run = tmp_path / "run"
+    run.mkdir()
+    np.savez(run / "nmf.npz", W=np.column_stack([np.linspace(1, 2, n), np.zeros(n)]), H=H,
+             V=np.zeros((n, H.shape[1])), weights=np.ones((n, H.shape[1])), obj_weight=np.ones(n),
+             sns=np.array([f"s{i}" for i in range(n)]), good=np.ones(H.shape[1], bool), t_grid=tau,
+             wave=wave, stretch=np.ones((n, 2)), groups=np.array(["x"] * n), chi2_obj=np.ones(n))
+    (run / "summary.json").write_text(json.dumps({"k": 2, "a": 0.01, "variant": "bolstretch2"}))
+    cal = tmp_path / "cal.json"
+    cal.write_text(json.dumps({"c0": 0.0, "sigma_int": 1.0}))
+    E.main(["--run", str(run), "--extend", "none", "--rise", "none", "--dlam", "200", "--uv-trust", "3300",
+            "--out", str(tmp_path / "o"), "--uv-calib", str(cal), "--uv-calib-scatter", "--uv-calib-clip", "1.0"])
+    p = __import__("pandas").read_csv(tmp_path / "o" / "NON1ASED.ALCES_NMF_IcBL" / "params.csv")
+    assert p["uv_calib_eps"].abs().max() <= 1.0 + 1e-9 and p["uv_calib_eps"].std() > 0.3
