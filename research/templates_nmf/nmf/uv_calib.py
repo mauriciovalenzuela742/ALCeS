@@ -155,17 +155,17 @@ def library_median(lib, w, ph=np.arange(-15.0, 120.01, 1.0)):
     return ph, lam, np.exp(med) * C_AA / lam ** 2
 
 
-REFS = {"Swift": ("V", "B"), "SDSS": ("r'", "g'")}
+REFS = {"Swift": ("V", "B"), "SDSS": ("r'", "g'"), "HST": ("V", "B")}
 
 
 def residuals(data, models):
     """Una fila por punto UV (λ_rest < λ_J) con referencias óptica de la misma noche (±1 d)."""
     rows = []
-    for sn, g in data.groupby("sn"):
+    for (sn, survey), g in data.groupby(["sn", "survey"]):
         if sn not in models:
             continue
         model = models[sn]
-        rv, rb = REFS[g["survey"].iloc[0]]
+        rv, rb = REFS[survey]
         det = g[~g["is_limit"]]
         v, b = det[det["filter"] == rv], det[det["filter"] == rb]
         if v.empty or b.empty:
@@ -307,6 +307,7 @@ def main(argv=None):
     lo_raw = res["r8u (relleno empírico)"]
     raw_abs = lo_raw[~lo_raw["is_limit"]].groupby("sn")["y"].apply(lambda s: float(np.median(np.abs(s))))
     lo_cm["r8u"] = lo_cm["sn"].map(raw_abs)
+    lo_cm.to_csv(a.out_md.replace(".md", "_loo.csv"), index=False, float_format="%.4g")
     lines.append(_md(lo_cm[["sn", "n", "r8u", "CMFGEN sin calibrar", "híbrido (LOO)"]]))
     m = lo_cm[["r8u", "CMFGEN sin calibrar", "híbrido (LOO)"]].median()
     lines += ["", f"Mediana entre objetos: r8u {m['r8u']:.2f} · CMFGEN sin calibrar {m['CMFGEN sin calibrar']:.2f} · "
